@@ -33,7 +33,7 @@ The game features:
   (Harley J, Triumph H, BMW R12, BSA M20, Zundapp KS 750, Harley WLA, BMW R75, M-72, Ural M-62, Kawasaki M1030):
   soft-skinned "personnel carriers" driven by the player or the enemy (motorcycle patrols, staff cars), riders seen
 - First-person on foot; in tanks (Renault FT, Mark V, Vickers 6-ton (twin turrets), T-26, T-28 (three turrets),
-  T-35 (five turrets), Type 89, Pz.II, BT-7, Char B1 bis, Sherman, Pz.IV, T-44, IS-2, T-55, Chieftain AVRE, Leopard 2,
+  T-35 (five turrets), Type 89, Pz.II, BT-7, Char B1 bis, Sherman, Pz.IV, T-44, IS-2, IS-3, T-54, M48 Patton, T-55, T-62, Chieftain AVRE, Leopard 2,
   Abrams) third-person / gunner-sight, or first person inside
   the crew compartment with commander / gunner / driver stations; every tank has its own interior (paint by nation /
   era, radios, racks, fuel cells, gearboxes, ball MGs, displays...)

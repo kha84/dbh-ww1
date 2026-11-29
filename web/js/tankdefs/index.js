@@ -10,6 +10,10 @@ import pz2 from './pz2.js';
 import t26 from './t26.js';
 import t44 from './t44.js';
 import is2 from './is2.js';
+import is3 from './is3.js';
+import t54 from './t54.js';
+import m48 from './m48.js';
+import t62 from './t62.js';
 import leo2 from './leo2.js';
 import ft from './ft.js';
 import vickers from './vickers.js';
@@ -55,7 +59,7 @@ import m72 from './m72.js';
 import ural62 from './ural62.js';
 import klr250 from './klr250.js';
 
-export const TANK_DEFS = [ft, markV, vickers, t26, t28, t35, type89, pz2, bt7, charb1, sherman, pz4, t44, is2, t55, avre, leo2, abrams,
+export const TANK_DEFS = [ft, markV, vickers, t26, t28, t35, type89, pz2, bt7, charb1, sherman, pz4, t44, is2, is3, t54, m48, t55, t62, avre, leo2, abrams,
   kv6, maus, sturmtiger, wirbelwind, shilka,
   markIX, sdkfz251, btr152, m113, btr80,
   renaultAG, fordT, gazA, emka, horch901, kubel, willys, gaz67, uaz469, hmmwv,
