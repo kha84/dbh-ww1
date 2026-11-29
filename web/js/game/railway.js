@@ -47,8 +47,8 @@ export function createRail(ctx) {
     return `<b>E</b> — занять место машиниста: ${t.def.name} (${t.def.year})`;
   }
   // E on foot: into the cab (true if it was about a train)
-  function tryEnter() {
-    const c = nearCab(player.position);
+  function tryEnter(given = null) {
+    const c = given || nearCab(player.position);
     if (!c) return false;
     const t = c.train;
     if (t.wrecked) { msg(`${t.def.name} разбит — не поедет`); return true; }
@@ -60,6 +60,7 @@ export function createRail(ctx) {
     state.train = t;
     state.trainSide = c.side;
     t.player = true;
+    t.cruise = false;
     t.team = 'player';
     t.ctl.throttle = 0;
     t.ctl.brake = 0;
@@ -67,7 +68,7 @@ export function createRail(ctx) {
     state.fireHeld = false; state.aim = false; state.crouch = false;
     camPos.copy(camera.position);
     $('crosshair').classList.add('driving');
-    msg(`${t.def.name} (${t.def.year}): W/S — регулятор (меньше нуля — назад), ПРОБЕЛ — тормоз, H — ${t.def.type === 'steam' ? 'гудок' : 'сигнал'}, V — вид, E — сойти`, '#c9b48a');
+    msg(`${t.def.name} (${t.def.year}): W/S — регулятор (меньше нуля — назад), ПРОБЕЛ — тормоз, H — ${t.def.type === 'steam' ? 'гудок' : 'сигнал'}, V — вид, E — сойти, Q — пройти в состав`, '#c9b48a');
     if (t.vehicles.length > 1) msg(`Состав: ${t.vehicles.length} ед., ${Math.round(t.len)} м, ${Math.round(t.mass)} т`, '#c9b48a');
     return true;
   }
@@ -107,6 +108,14 @@ export function createRail(ctx) {
     const t = state.train;
     if (!t) return;
     if (code === 'KeyE') leave();
+    else if (code === 'KeyQ' && ctx.walkTrain) {
+      // back into the train: it runs on as it is set (the regulator stays)
+      const keep = { ...t.ctl };
+      leave(true);
+      t.ctl.throttle = keep.throttle; t.ctl.brake = keep.brake;
+      t.cruise = true;
+      if (!ctx.walkTrain(t)) { t.cruise = false; t.ctl.throttle = 0; t.ctl.brake = 1; }
+    }
     else if (code === 'KeyV') { view = view === 'cab' ? 'out' : 'cab'; msg(view === 'cab' ? 'Вид из кабины' : 'Вид снаружи'); }
     else if (code === 'KeyH') sfx.whistle(0, t.def.whistle, 1.6);
   }

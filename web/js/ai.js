@@ -2,14 +2,15 @@
 import * as THREE from 'three';
 import { hash, rng } from './noise.js';
 import { Tank, sandbagMesh } from './tanks.js';
-import { HULLS } from './parts.js';
+import { HULLS, RARE_TANKS, AA_TANKS, TANK_YEAR } from './parts.js';
 import { makeWeapon } from './weapons.js';
 import { pickTarget } from './infantry.js';
-import { difficultyAt, pickTankKey, pickApcKey, pickCarKey, pickMotoKey, soldierKit, lootRoll } from './loot.js';
-import { buildCaponier } from './structures/caponier.js';
+import { difficultyAt, yearAt, zOfYear, pickTankKey, pickApcKey, pickCarKey, pickMotoKey, soldierKit, lootRoll } from './loot.js';
+import { buildCaponier, caponierFit } from './structures/caponier.js';
 
 export { buildCaponier };
 
+const _aa = new THREE.Vector3();
 const ENC_LEN = 450;          // road stretch per potential encounter
 const dbg = new URLSearchParams(location.search);
 
@@ -43,6 +44,36 @@ export class TankAI {
     this.newError(200);
   }
 
+  // a self-propelled AA gun: a plane in reach - stop, lead it and fire bursts (returns false: nothing to fire at)
+  antiAir(dt, air, combat) {
+    const t = this.tank, p = t.root.position;
+    let best = null, bd = 1900;
+    for (const a of air) {
+      const d = a.pos.distanceTo(p);
+      if (d < bd) { bd = d; best = a; }
+    }
+    if (!best) return false;
+    const c = t.controls;
+    c.throttle = 0; c.steer = 0; c.brake = 1;
+    // lead: where the plane will be when the shells get there (two passes)
+    let tof = bd / t.def.shellSpeed;
+    const aim = _aa.copy(best.pos).addScaledVector(best.vel, tof);
+    tof = aim.distanceTo(p) / t.def.shellSpeed;
+    aim.copy(best.pos).addScaledVector(best.vel, tof * 1.05);
+    this.burst = (this.burst ?? 0) - dt;
+    if (this.burst < -1.6) {
+      this.burst = 1.2 + Math.random() * 1.2;                              // fire 1-2 s, pause ~1.5 s
+      // each burst laid a little off: the error grows with the range
+      const e = bd * 0.02;
+      this.aaErr = new THREE.Vector3((Math.random() - 0.5) * 2 * e, (Math.random() - 0.5) * e, (Math.random() - 0.5) * 2 * e);
+    }
+    if (this.aaErr) aim.add(this.aaErr);
+    t.aimPoint = aim.clone();
+    t.mgTarget = null;
+    if (this.burst > 0 && bd < 1700 && t.canFire && (t.aimError ?? 1) < 0.03) combat.fireFrom(t);
+    return true;
+  }
+
   newError(dist) {
     const e = Math.max(0.6, dist * 0.028 * Math.max(0.3, 1 - this.shots * 0.2));
     this.err.set((Math.random() - 0.5) * 2 * e, (Math.random() - 0.5) * e, (Math.random() - 0.5) * 2 * e);
@@ -59,10 +90,11 @@ export class TankAI {
     t.controls.brake = t.speed > target + 1 ? 1 : 0;
   }
 
-  update(dt, now, target, combat, guns) {
+  update(dt, now, target, combat, guns, air = null) {
     const t = this.tank;
     const c = t.controls;
     if (!t.crew || t.wrecked) { t.aimPoint = null; t.mgTarget = null; return; }
+    if (t.def.aa && air && air.length && this.antiAir(dt, air, combat)) return;
     c.throttle = 0; c.steer = 0; c.brake = 0;
     const p = t.root.position;
 
@@ -230,6 +262,16 @@ export class EnemyDirector {
     /** @type {(...a: any[]) => void} */
     this.onLoot = () => {};         // (id, type, x, z, data): loot lying on the ground
     this.disabled = dbg.get('notanks') === '1' || dbg.get('noenemies') === '1';
+    // rare machines (KV-6, Maus, Sturmtiger): each has its stretch of road some way past its year; one of them is
+    // always there (chosen by the seed), the others only now and then. encounter index -> tank type
+    this.rare = new Map();
+    const g = Math.floor(hash(seed, 5, 505) * RARE_TANKS.length);
+    RARE_TANKS.forEach((k, i) => {
+      if (i !== g && hash(seed, i, 506) > 0.45) return;
+      let j = Math.floor((zOfYear(TANK_YEAR[k]) + 300 + hash(seed, i, 507) * 1500) / ENC_LEN);
+      while (this.rare.has(j)) j++;
+      this.rare.set(j, k);
+    });
     this.noInfantry = dbg.get('noinfantry') === '1' || dbg.get('noenemies') === '1';
   }
 
@@ -251,7 +293,7 @@ export class EnemyDirector {
   makeTank(key, pos, heading, r, opts = {}) {
     const t = new Tank(this.scene, key, pos, heading, {
       team: 'enemy', crew: true, kits: r() < 0.55 ? 1 + (r() < 0.3 ? 1 : 0) : 0,
-      torches: Math.random() < 0.2 ? 1 : 0, plates: Math.random() < 0.3 ? 1 : 0,
+      torches: Math.random() < 0.2 ? 1 : 0, plates: Math.random() < 0.3 ? 1 : 0, cans: Math.random() < 0.3 ? [20] : [],
       bags: r() < 0.25 ? 1 + Math.floor(r() * 4) : 0, ...opts,
     });
     t.loot.repair_kit += this.stowLoot(t.cargo, r, difficultyAt(pos.z), r() < 0.5 ? 1 : 2);
@@ -330,6 +372,7 @@ export class EnemyDirector {
         team: 'neutral', crew: false, kits: r() < 0.4 ? 1 : 0, fuelFrac: r() * 0.35,
         mg: r() < 0.65 ? undefined : null, mgAmmo: Math.floor(r() * 250), ammo: Math.floor(HULLS[key].ammoMax * r() * 0.5),
         plates: r() < 0.25 ? 1 : 0, torches: r() < 0.12 ? 1 : 0,
+        cans: Math.random() < 0.25 ? [Math.round(5 + Math.random() * 15)] : [],
       });
       t.derelict = true;
       // battle damage
@@ -431,6 +474,19 @@ export class EnemyDirector {
     created.push(t);
   }
 
+  // a rare tank patrolling its stretch of the road with a bigger crew of loot inside
+  spawnRare(key, j, zc, created) {
+    const r = rng(Math.floor(hash(this.seed, j, 508) * 4294967296));
+    const z = zc + (r() - 0.5) * 150;
+    const dir = r() < 0.5 ? 1 : -1;
+    const pos = new THREE.Vector3(this.world.roadX(z) + 2.5 * dir, 0, z);
+    const t = this.makeTank(key, pos, dir > 0 ? this.world.roadHeading(z) : this.world.roadHeading(z) + Math.PI, r, { kits: 2, plates: 2 });
+    t.rare = true;
+    t.loot.repair_kit += this.stowLoot(t.cargo, r, difficultyAt(z), 3);
+    this.ais.push(new TankAI(t, 'patrol', this.world, { z0: zc - 300, z1: zc + 300, dir, lane: 2.5 }));
+    created.push(t);
+  }
+
   // the infantry climbs out of the back of a personnel carrier and joins the fight
   dismount(t) {
     const kits = t.troops;
@@ -466,12 +522,25 @@ export class EnemyDirector {
       if (x3 < 0.26) this.spawnRiders(zc, r3, d, created, false);
       else if (x3 < 0.38) this.spawnRiders(zc, r3, d, created, true);
       if (r3() < 0.14) this.spawnCarWreck(j, zc, r3, d, created);
+      // a rare machine on its stretch: alone on the road, patrolling it (its own numbers: the rest stays as it was)
+      if (this.rare.has(j)) this.spawnRare(this.rare.get(j), j, zc, created);
       const roll = r();
       if (roll < 0.42 - difficulty * 0.12) {                    // quiet stretch, now and then a lone carrier with infantry
         if (r() < 0.3) this.spawnApc(zc, r, d, created);
         continue;
       }
       if (roll < 0.74) {
+        // a self-propelled AA gun with the column (when there is one by this year)
+        const ra = rng(Math.floor(hash(this.seed, j, 611) * 4294967296));
+        const aaKeys = AA_TANKS.filter(k => TANK_YEAR[k] <= yearAt(zc));
+        if (aaKeys.length && ra() < 0.35) {
+          const key = aaKeys[aaKeys.length - 1 - (aaKeys.length > 1 && ra() < 0.3 ? 1 : 0)];
+          const z = zc + (ra() - 0.5) * 160, dir = ra() < 0.5 ? 1 : -1;
+          const t = this.makeTank(key, new THREE.Vector3(this.world.roadX(z) - 2.5 * dir, 0, z),
+            dir > 0 ? this.world.roadHeading(z) : this.world.roadHeading(z) + Math.PI, ra);
+          this.ais.push(new TankAI(t, 'patrol', this.world, { z0: zc - 250, z1: zc + 250, dir, lane: -2.5 }));
+          created.push(t);
+        }
         // patrol
         const n = r() < 0.25 + difficulty * 0.3 ? 2 : 1;
         for (let i = 0; i < n; i++) {
@@ -500,8 +569,11 @@ export class EnemyDirector {
           if (this.world.heightAt(x, z) < this.world.WATER_LEVEL + 1) continue;
           const watchZ = z - 70;
           const heading = Math.atan2(this.world.roadX(watchZ) - x, watchZ - z);
-          const cap = buildCaponier(this.world, x, z, heading);
           const t = this.makeTank(this.pickType(r, z), new THREE.Vector3(x, 0, z), heading, r, { sink: 1.1 });
+          // dug in as deep as lets its gun clear the parapet
+          const fit = caponierFit(t);
+          t.sink = fit.sink;
+          const cap = buildCaponier(this.world, x, z, heading, { h: fit.h });
           t.caponier = cap;
           this.caponiers.push(cap);
           this.ais.push(new TankAI(t, 'ambush', this.world, { watchZ }));
@@ -514,9 +586,9 @@ export class EnemyDirector {
   }
 
   // targets: the player (and the other player in network play)
-  think(dt, now, targets, combat) {
+  think(dt, now, targets, combat, air = null) {
     for (const ai of this.ais) {
-      ai.update(dt, now, pickTarget(ai, targets, now), combat, this.guns);
+      ai.update(dt, now, pickTarget(ai, targets, now), combat, this.guns, air);
       if (ai.wantDismount) { ai.wantDismount = false; this.dismount(ai.tank); }
     }
   }

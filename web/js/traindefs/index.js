@@ -2,6 +2,7 @@
 // (passenger coaches of four eras, freight cars), ONE FILE PER TYPE (traindefs/<key>.js: numbers + model); the baked
 // models (traindefs/kit.js bakeModel) are cached per type / livery; trains are made up by the difficulty (era).
 import { bakeModel } from './kit.js';
+import { pickByYear, yearOfD } from '../loot.js';
 import ov from './ov.js';
 import eu from './eu.js';
 import g8 from './g8.js';
@@ -43,9 +44,8 @@ export function vehicleModel(def, part = 'main', variant = 0) {
 
 // locomotive type for difficulty d (the one of the matching era, sometimes the one before / after)
 export function pickLocoKey(r, d) {
-  const n = LOCO_TIERS.length;
-  const i = Math.round(d * (n - 1) + (r() - 0.5) * 2.2);
-  return LOCO_TIERS[Math.max(0, Math.min(n - 1, i))];
+  // the engines in service by the year on the road (old ones keep running for decades)
+  return pickByYear(LOCO_TIERS, r, yearOfD(d), k => LOCOS[k].year);
 }
 
 /**
@@ -77,6 +77,12 @@ export function composeTrain(r, d, o = {}) {
     if (len + c.len > 215) break;
     len += c.len;
     comp.push({ def: c, part: 'main', variant: c === main ? variant : military && c.key === 'flat' ? (r() < 0.7 ? 0 : 2) : Math.floor(r() * c.variants.length) });
+  }
+  // the flats of a military train go to its tail: the tanks on them can be driven off over the ramps at the open end
+  if (military) {
+    const flats = comp.filter(c => c.def.key === 'flat'), rest = comp.filter(c => c.def.key !== 'flat');
+    comp.length = 0;
+    comp.push(...rest, ...flats);
   }
   return { comp, passenger, military };
 }

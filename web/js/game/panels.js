@@ -9,7 +9,7 @@ import { SETTLEMENT_LABEL } from '../settlements.js';
 import { WEAPONS, GRENADES, CAT_NAMES } from '../weapons.js';
 import { Markers, Minimap } from '../hud.js';
 import { $ } from './dom.js';
-import { PLATES_MAX } from './stash.js';
+import { PLATES_MAX, cansMax } from './stash.js';
 
 export function createPanels(ctx) {
   const { behindHalf, grenText, items, nearestSeat, paintJob, partName, player, seatName, state, sumAmmo, tankDist, troopSeat, world } = ctx;
@@ -83,6 +83,8 @@ export function createPanels(ctx) {
     drawSchematic(t);
     const d = t.def;
     let rows = `<div class="spec">${d.power} л.с. · ${d.weight.toFixed(1)} т · ${d.pw.toFixed(1)} л.с./т` +
+      ` · до ${Math.round(d.maxSpeed * 3.6)} км/ч` +
+      (d.pCut ? ` · <span class="bad">трансмиссия держит ${Math.round(d.pLimit)} л.с.</span>` : '') +
       (t.turretless ? '' : ` · башня ${t.parts.turret ? ORIGIN_NAMES[t.parts.turret.key] : '<span class="bad">нет</span>'}`) +
       `<br>топливо ${Math.round(t.fuel)}/${t.fuelMax} л · ${t.mg ? 'пулемёт ' + WEAPONS[t.mg.key].name : 'без пулемёта'}` +
       (t.bags.length ? ` · мешков ${t.bags.length}` : '') + '</div>';
@@ -190,7 +192,7 @@ export function createPanels(ctx) {
     }
     if (!best) return 'КАРТА';
     const d = best.z - p.z;
-    if (Math.abs(d) < best.halfLen) return `${SETTLEMENT_LABEL[best.type]} ${best.name}`;
+    if (Math.abs(d) < best.halfLen) return best.name.startsWith(SETTLEMENT_LABEL[best.type]) ? best.name : `${SETTLEMENT_LABEL[best.type]} ${best.name}`;
     return `Впереди: ${best.name} (${SETTLEMENT_LABEL[best.type].toLowerCase()}) ${(d / 1000).toFixed(1)} км`;
   }
 
@@ -277,6 +279,7 @@ export function createPanels(ctx) {
             : `Удерживай <b>F</b> — залить топливо (баки ${Math.round(t.fuel)} / ${t.fuelMax} л, в канистре ${Math.round(can.fuel)} л)`);
         } else if (t && !t.wrecked) lines.push('У этого танка нет топливных баков');
         else lines.push(`В руках канистра (${Math.round(can.fuel)} л) — подойди к танку`);
+        if (t && !t.wrecked && !t.crew) lines.push(`<b>E</b> — уложить канистру в ${t.def.name} (${t.cans.length}/${cansMax(t)})`);
         lines.push('<b>G</b> — поставить канистру');
       } else if (items.hands === 'sandbag') {
         if (t && !t.wrecked && !t.crew) lines.push(`<b>E</b> — положить мешок с песком на ${t.def.name} (${t.bags.length}/${SANDBAG.max})`);

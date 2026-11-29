@@ -68,10 +68,10 @@ function tankData(t, director) {
     parts: Object.fromEntries(Object.entries(t.parts).map(([k, p]) => [k, partData(p)])),
     hp: { hull: t.hp.hull, transmission: t.hp.transmission, ammo: t.hp.ammo },
     ammo: t.ammo, cargo: { weapons: t.cargo.weapons.map(weaponData), ammo: { ...t.cargo.ammo }, grenades: { ...t.cargo.grenades } },
-    mg: weaponData(t.mg), bags: t.bags.length, extinguishers: t.extinguishers, loot: { ...t.loot }, plates: [...t.plates],
+    mg: weaponData(t.mg), bags: t.bags.length, extinguishers: t.extinguishers, loot: { ...t.loot }, plates: [...t.plates], cans: [...t.cans],
     paint: t.paint, patches: patchData(t), troops: (t.troops || []).map(k => ({ key: k.key, grenades: { ...k.grenades } })),
     wrecked: t.wrecked, derelict: !!t.derelict, counted: !!t.counted, bayOpen: t.bayOpen, sink: t.sink,
-    caponier: t.caponier ? { x: t.caponier.x, z: t.caponier.z, heading: t.caponier.heading } : null,
+    caponier: t.caponier ? { x: t.caponier.x, z: t.caponier.z, heading: t.caponier.heading, h: t.caponier.h, heights: t.caponier.heights() } : null,
     ai: ai ? { mode: ai.mode, z0: ai.z0, z1: ai.z1, dir: ai.dir, lane: ai.lane, watchZ: ai.watchZ, leash: ai.leash } : null,
     player: !!t.playerInside,
   };
@@ -134,7 +134,7 @@ export function snapshot(g) {
     ruins: [...world.ruins],
     brokenTrees: [...world.brokenTrees.entries()],
     craters: world.craters.data(),
-    planes: (g.planes || []).filter(p => !p.remote && near(p.root.position)).map(p => p.data()),
+    planes: (g.planes || []).filter(p => !p.remote && p.team !== 'enemy' && near(p.root.position)).map(p => p.data()),
     planesGone: [...(g.planesGone || [])],
     flying: state.plane ? state.plane.id : null,
     para: state.para ? { vel: v3(state.para.vel), open: state.para.open } : null,
@@ -217,7 +217,7 @@ export function restore(g, d) {
     const t = g.spawnTank(td.key, td.pos[0], td.pos[2], td.heading, {
       team: td.team, crew: td.crew, parts, ammo: td.ammo, mg: td.mg ? td.mg.key : null, mgAmmo: 0,
       cargo: { weapons: td.cargo.weapons.map(mkWeapon), ammo: { ...td.cargo.ammo }, grenades: { ...td.cargo.grenades } },
-      bags: td.bags, kits: td.loot.repair_kit, torches: td.loot.torch, plates: td.plates, sink: td.sink, paint: td.paint, troops: td.troops,
+      bags: td.bags, kits: td.loot.repair_kit, torches: td.loot.torch, plates: td.plates, cans: td.cans || [], sink: td.sink, paint: td.paint, troops: td.troops,
     });
     restorePatches(t, td.patches);
     if (t.mg && td.mg) t.mg.mag = td.mg.mag;
@@ -227,7 +227,7 @@ export function restore(g, d) {
     t.derelict = td.derelict; t.counted = td.counted;
     if (td.bayOpen) t.setBay(true);
     if (td.caponier) {
-      t.caponier = buildCaponier(world, td.caponier.x, td.caponier.z, td.caponier.heading);
+      t.caponier = buildCaponier(world, td.caponier.x, td.caponier.z, td.caponier.heading, { h: td.caponier.h, heights: td.caponier.heights });
       t.caponier.heading = td.caponier.heading;
       director.caponiers.push(t.caponier);
     }

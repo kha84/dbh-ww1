@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { ChunkBatch } from './batch.js';
 import { makeNoise, fbm, smoothstep, hash, rng } from './noise.js';
 import { buildSettlement, SETTLEMENT_NAMES } from './settlements.js';
+import { runwayEnds } from './structures/airfield.js';
 import { planRiver, carve } from './rivers.js';
 import { Biomes, BIOMES, CROPS } from './biomes.js';
 import { buildBridge } from './structures/bridge.js';
@@ -11,6 +12,7 @@ import { Forest } from './structures/trees.js';
 import { prepObstacle, pushOut, segObstacle } from './obstacles.js';
 import { Craters } from './craters.js';
 import { Railways } from './railways.js';
+import { buildMilepost, milepostAt, milepostIndex } from './structures/milepost.js';
 
 export { segBox, pushOut } from './obstacles.js';
 
@@ -156,6 +158,17 @@ export class World {
   }
 
   // ---------------------------------------------------------- settlements
+  // airfields with their runways within `range` of z (also ones not built yet): [{ plan, ax, az, bx, bz, w }]
+  airfieldsNear(z, range) {
+    const res = [];
+    const k0 = Math.floor((z - range - SETTLE_OFS) / SETTLE_LEN) - 1, k1 = Math.floor((z + range - SETTLE_OFS) / SETTLE_LEN) + 1;
+    for (let k = k0; k <= k1; k++) {
+      const p = this.settlementPlan(k);
+      if (p && p.type === 'airfield') res.push({ plan: p, ...runwayEnds(this, p) });
+    }
+    return res;
+  }
+
   settlementPlan(k) {
     if (k < 0 || !this.opts.settlements) return null;
     if (this.settleInfo.has(k)) return this.settleInfo.get(k);
@@ -463,6 +476,17 @@ export class World {
     }
     for (const [k, b] of this.bridges) if (Math.abs(pos.z - b.cz) > 1300) { b.dispose(); this.bridges.delete(k); }
     if (this.rail) this.rail.update(pos);                    // track, crossings, rail bridges, portals (railways.js)
+    // verst posts with the year (structures/milepost.js)
+    if (!this.opts.arena && this.opts.road) {
+      if (!this.mileposts) this.mileposts = new Map();
+      const i0 = milepostIndex(Math.max(0, pos.z - 700)), i1 = milepostIndex(Math.max(0, pos.z + 700));
+      for (let i = i0; i <= i1; i++) {
+        if (this.mileposts.has(i)) continue;
+        const mp = milepostAt(i);
+        if (Math.abs(mp.z - pos.z) < 700) this.mileposts.set(i, buildMilepost(this, mp, ROAD_HALF));
+      }
+      for (const [i, m] of this.mileposts) if (Math.abs(m.z - pos.z) > 950) { m.dispose(); this.mileposts.delete(i); }
+    }
     for (const [k, s] of this.settlements) {
       if (Math.abs(pos.z - s.plan.z) > 1300) {
         this.scene.remove(s.group);

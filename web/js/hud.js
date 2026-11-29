@@ -44,7 +44,6 @@ export class Markers {
 
 // ================== minimap ==================
 const MM_S = 180, MM_RANGE = 320;
-const MM_SC = MM_S / (2 * MM_RANGE);
 
 export class Minimap {
   constructor(canvas, world) {
@@ -54,6 +53,8 @@ export class Minimap {
     this.base.width = this.base.height = MM_S;
     this.baseCtx = this.base.getContext('2d');
     this.center = null;
+    this.range = MM_RANGE;            // metres from the centre to the edge (wider in a plane: g.range)
+    this.sc = MM_S / (2 * MM_RANGE);
   }
 
   // terrain + road around c, redrawn when the player has moved far enough
@@ -64,8 +65,8 @@ export class Minimap {
     const d = img.data;
     for (let py = 0; py < R; py++) {
       for (let px = 0; px < R; px++) {
-        const wx = c.x - (px / R - 0.5) * 2 * MM_RANGE;
-        const wz = c.z - (py / R - 0.5) * 2 * MM_RANGE;
+        const wx = c.x - (px / R - 0.5) * 2 * this.range;
+        const wz = c.z - (py / R - 0.5) * 2 * this.range;
         const h = world.heightAt(wx, wz);
         let r, g, b;
         if (h < WATER_LEVEL) { r = 45; g = 90; b = 130; }
@@ -92,19 +93,33 @@ export class Minimap {
     mmBaseCtx.strokeStyle = '#8a7658';
     mmBaseCtx.lineWidth = 3;
     mmBaseCtx.beginPath();
-    for (let z = c.z - MM_RANGE - 20, i = 0; z <= c.z + MM_RANGE + 20; z += 10, i++) {
-      const x = MM_S / 2 - (world.roadX(z) - c.x) * MM_SC, y = MM_S / 2 - (z - c.z) * MM_SC;
+    for (let z = c.z - this.range - 20, i = 0, st = Math.max(10, this.range / 32); z <= c.z + this.range + 20; z += st, i++) {
+      const x = MM_S / 2 - (world.roadX(z) - c.x) * this.sc, y = MM_S / 2 - (z - c.z) * this.sc;
       i ? mmBaseCtx.lineTo(x, y) : mmBaseCtx.moveTo(x, y);
     }
     mmBaseCtx.stroke();
+    // airfields: the runway as a light strip with its edge marks (also ones not built yet, seen from the air)
+    for (const a of world.airfieldsNear(c.z, this.range + 300)) {
+      const x0 = MM_S / 2 - (a.ax - c.x) * this.sc, y0 = MM_S / 2 - (a.az - c.z) * this.sc;
+      const x1 = MM_S / 2 - (a.bx - c.x) * this.sc, y1 = MM_S / 2 - (a.bz - c.z) * this.sc;
+      const w = Math.max(4, a.w * this.sc);
+      mmBaseCtx.lineCap = 'butt';
+      mmBaseCtx.strokeStyle = '#3c3a2c'; mmBaseCtx.lineWidth = w + 2;
+      mmBaseCtx.beginPath(); mmBaseCtx.moveTo(x0, y0); mmBaseCtx.lineTo(x1, y1); mmBaseCtx.stroke();
+      mmBaseCtx.strokeStyle = '#ece6bd'; mmBaseCtx.lineWidth = w;
+      mmBaseCtx.beginPath(); mmBaseCtx.moveTo(x0, y0); mmBaseCtx.lineTo(x1, y1); mmBaseCtx.stroke();
+      mmBaseCtx.strokeStyle = '#ffffff'; mmBaseCtx.lineWidth = 1; mmBaseCtx.setLineDash([2, 3]);
+      mmBaseCtx.beginPath(); mmBaseCtx.moveTo(x0, y0); mmBaseCtx.lineTo(x1, y1); mmBaseCtx.stroke();
+      mmBaseCtx.setLineDash([]);
+    }
     // railway lines (railways.js): a dark line with white ties
     if (world.rail) {
       for (const L of world.rail.linesAround(c.z)) {
-        if (L.maxX < c.x - MM_RANGE - 50 || L.minX > c.x + MM_RANGE + 50 || L.maxZ < c.z - MM_RANGE - 50 || L.minZ > c.z + MM_RANGE + 50) continue;
+        if (L.maxX < c.x - this.range - 50 || L.minX > c.x + this.range + 50 || L.maxZ < c.z - this.range - 50 || L.minZ > c.z + this.range + 50) continue;
         const path = () => {
           mmBaseCtx.beginPath();
           for (let i = 0; i < L.n; i += 2) {
-            const x = MM_S / 2 - (L.x[i] - c.x) * MM_SC, y = MM_S / 2 - (L.z[i] - c.z) * MM_SC;
+            const x = MM_S / 2 - (L.x[i] - c.x) * this.sc, y = MM_S / 2 - (L.z[i] - c.z) * this.sc;
             i ? mmBaseCtx.lineTo(x, y) : mmBaseCtx.moveTo(x, y);
           }
         };
@@ -119,15 +134,27 @@ export class Minimap {
   // g: { items, soldiers, tanks, vehicle, time }
   draw(anchor, heading, g) {
     const world = this.world, mmCtx = this.ctx, mmBase = this.base;
-    if (!this.center || Math.hypot(anchor.x - this.center.x, anchor.z - this.center.z) > 30) this.drawBase(anchor);
+    // the scale: a plane moves fast, its map shows much more (g.range); a change of scale redraws the base
+    const want = g.range || MM_RANGE;
+    if (want !== this.range) { this.range = want; this.sc = MM_S / (2 * want); this.center = null; }
+    if (!this.center || Math.hypot(anchor.x - this.center.x, anchor.z - this.center.z) > this.range / 10) this.drawBase(anchor);
     const mmCenter = this.center;
-    const toMap = (wx, wz) => [MM_S / 2 - (wx - anchor.x) * MM_SC, MM_S / 2 - (wz - anchor.z) * MM_SC];
+    const toMap = (wx, wz) => [MM_S / 2 - (wx - anchor.x) * this.sc, MM_S / 2 - (wz - anchor.z) * this.sc];
     mmCtx.fillStyle = '#222';
     mmCtx.fillRect(0, 0, MM_S, MM_S);
-    mmCtx.drawImage(mmBase, (anchor.x - mmCenter.x) * MM_SC, (anchor.z - mmCenter.z) * MM_SC);
-    // settlements
+    mmCtx.drawImage(mmBase, (anchor.x - mmCenter.x) * this.sc, (anchor.z - mmCenter.z) * this.sc);
+    // airfield names (from the air: the ones not built yet too)
     mmCtx.font = '10px Arial';
     mmCtx.textAlign = 'center';
+    if (this.range > MM_RANGE) {
+      for (const a of world.airfieldsNear(anchor.z, this.range)) {
+        if (world.settlements.has(a.plan.k)) continue;            // a built one is named with the settlements
+        const [x, y] = toMap((a.ax + a.bx) / 2, (a.az + a.bz) / 2);
+        mmCtx.fillStyle = 'rgba(0,0,0,.6)'; mmCtx.fillText('✈ ' + a.plan.name, x + 1, y - 5);
+        mmCtx.fillStyle = '#e8f0ff'; mmCtx.fillText('✈ ' + a.plan.name, x, y - 6);
+      }
+    }
+    // settlements
     for (const s of world.settlements.values()) {
       const [x, y] = toMap(world.roadX(s.plan.z), s.plan.z);
       mmCtx.fillStyle = 'rgba(0,0,0,.6)';
@@ -173,6 +200,24 @@ export class Minimap {
         i ? mmCtx.lineTo(x, y) : mmCtx.moveTo(x, y);
       });
       mmCtx.stroke();
+    }
+    // planes in the air: the enemy's red, the others light (parked ones and wrecks are not shown)
+    for (const p of g.planes || []) {
+      if (p === g.plane || p.wrecked || p.onGround) continue;
+      const [x, y] = toMap(p.root.position.x, p.root.position.z);
+      mmCtx.save();
+      mmCtx.translate(x, y);
+      mmCtx.rotate(-p.heading + Math.PI);
+      mmCtx.fillStyle = p.team === 'enemy' ? '#ff4a3a' : '#e8f0ff';
+      mmCtx.beginPath(); mmCtx.moveTo(0, 5); mmCtx.lineTo(4, -3); mmCtx.lineTo(-4, -3); mmCtx.closePath(); mmCtx.fill();
+      mmCtx.restore();
+    }
+    // AA guns (still firing)
+    for (const s of g.aa || []) {
+      if (!s.alive || s.crewDead) continue;
+      const [x, y] = toMap(s.x, s.z);
+      mmCtx.strokeStyle = '#ff6a4a'; mmCtx.lineWidth = 1.5;
+      mmCtx.beginPath(); mmCtx.arc(x, y, 3.5, 0, 7); mmCtx.stroke();
     }
     // player arrow
     mmCtx.save();

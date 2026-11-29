@@ -5,23 +5,45 @@
 import * as THREE from 'three';
 import { MAT, box, halfCyl, cyl } from './kit.js';
 import { barrels, crates } from './props.js';
-import { PLANE_TIERS } from '../planedefs/index.js';
+import { PLANE_TIERS, PLANES } from '../planedefs/index.js';
+import { pickByYear, yearOfD } from '../loot.js';
+import { hash } from '../noise.js';
 
 const RUNWAY_HALF = 270, RUNWAY_W = 30, RUNWAY_OFF = 95, APRON_OFF = 58;
 const STRIP = new THREE.MeshStandardMaterial({ color: 0x6f774b, roughness: 1 });
 const WIND = new THREE.MeshStandardMaterial({ color: 0xd8642a, roughness: 0.9 });
 
-// the plane type for difficulty d (the one of the matching era, sometimes the one before / after)
+// the plane type for difficulty d
+const FIXED = PLANE_TIERS.filter(k => !PLANES[k].heli), HELIS = PLANE_TIERS.filter(k => PLANES[k].heli);
 export function pickPlaneKey(r, d) {
-  const n = PLANE_TIERS.length;
-  const i = Math.round(d * (n - 1) + (r() - 0.5) * 2.2);
-  return PLANE_TIERS[Math.max(0, Math.min(n - 1, i))];
+  // the planes flying by the year on the road (before the first one: the oldest); helicopters stand apart
+  return pickByYear(FIXED, r, yearOfD(d), k => PLANES[k].year);
+}
+// a helicopter of the year (null before the first one flew)
+export function pickHeliKey(r, d) {
+  const y = yearOfD(d);
+  const ok = HELIS.filter(k => PLANES[k].year <= y);
+  return ok.length ? pickByYear(ok, r, y, k => PLANES[k].year) : null;
+}
+
+// the side of the road the runway is on (from the plan alone: the minimap draws runways of airfields not built yet)
+export const runwaySide = plan => hash(plan.k, 913, 7) < 0.5 ? -1 : 1;
+// the ends of the runway's centre line { ax, az, bx, bz, w } (the same frame as the settlement builder's K.frame)
+export function runwayEnds(world, plan) {
+  const side = runwaySide(plan);
+  const at = along => {
+    const z = plan.z + along, rx = world.roadX(z), s = world.roadSlope(z), l = Math.hypot(1, s), off = side * RUNWAY_OFF;
+    return [rx + off / l, z - off * s / l];
+  };
+  const [ax, az] = at(-RUNWAY_HALF), [bx, bz] = at(RUNWAY_HALF);
+  return { ax, az, bx, bz, w: RUNWAY_W };
 }
 
 /** @param {import('./kit.js').Kit} K */
 export function airfield(K) {
   const { world, plan, r, d } = K;
-  const side = r() < 0.5 ? -1 : 1;
+  const side = runwaySide(plan);
+  r();                                                         // (keeps the numbers of the rest as they were)
   // the runway: a straight strip between two points abreast of the road, laid on the ground
   const A = K.frame(-RUNWAY_HALF, side * RUNWAY_OFF), B = K.frame(RUNWAY_HALF, side * RUNWAY_OFF);
   const dx = B.x - A.x, dz = B.z - A.z, L = Math.hypot(dx, dz);
@@ -122,6 +144,13 @@ export function airfield(K) {
     // towards the runway: the direction across it
     const heading = Math.atan2(-px * side, -pz * side) + (r() - 0.5) * 0.3;
     spots.push({ x: f.x, z: f.z, heading, key: pickPlaneKey(r, d), id: `af${plan.k}:${i}` });
+  }
+  // a helicopter by the tower now and then (once there are any: 1936 on)
+  const hr = hash(plan.k, 77, 3);
+  const hk = hr < 0.55 ? pickHeliKey(() => hash(plan.k, 78, 4), d) : null;
+  if (hk) {
+    const f = K.frame(-130 + np * 26 + 10, side * APRON_OFF);
+    spots.push({ x: f.x, z: f.z, heading: Math.atan2(-px * side, -pz * side), key: hk, id: `af${plan.k}:h` });
   }
   return spots;
 }

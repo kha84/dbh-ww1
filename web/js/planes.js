@@ -41,6 +41,10 @@ export class Plane {
     const m = buildPlane(key);
     this.root = m.root;
     this.prop = m.prop;
+    // all the spinning things: the propeller or the rotors of a helicopter (userData.dir: the way it turns)
+    this.props = m.props || (m.prop ? [m.prop] : []);
+    this.heli = !!this.def.heli;
+    this.hTheta = 0; this.hPhi = 0;                      // helicopter attitude (pitch / bank), eased to the stick
     this.gear = m.gear || null;
     this.bombMeshes = m.bombs || [];
     this.boxes = this.def.boxes.map(([a, b]) => new THREE.Box3(new THREE.Vector3(...a), new THREE.Vector3(...b)));
@@ -83,6 +87,7 @@ export class Plane {
     this.abandoned = false;                              // the pilot jumped out
     this.remoteUse = false;                              // network: the other player flies it
     /** @type {number | null} */
+    this.team = opts.team || 'neutral';                 // 'enemy': an air raid (airraids.js)
     this.home = opts.home ?? null;                       // the airfield (settlement k) it stands on
     this.alt = 0;                                        // height over the ground (m)
     this.airTime = 0;
@@ -129,11 +134,11 @@ export class Plane {
     // propeller: idles with the engine running, spins up with the throttle; at speed a blurred disc
     const run = this.engineOn ? 18 + this.ctl.throttle * 70 : 0;
     this.spin += (run - this.spin) * Math.min(1, dt * (run > this.spin ? 1.5 : 0.5));
-    if (this.prop) {
-      this.prop.rotation.z += this.spin * dt;
-      const fast = this.spin > 30;
-      this.prop.userData.blades.visible = !fast;
-      this.prop.userData.disc.visible = fast;
+    const fast = this.spin > (this.heli ? 22 : 30);
+    for (const pr of this.props) {
+      pr.rotation.z += this.spin * dt * (this.heli ? 0.45 : 1) * (pr.userData.dir || 1);
+      pr.userData.blades.visible = !fast;
+      pr.userData.disc.visible = fast;
     }
     if (this.burning > 0) {
       this.burning -= dt;
@@ -145,6 +150,7 @@ export class Plane {
   get engineOn() { return !this.wrecked && this.engineHp > 0 && this.fuel > 0 && (this.pilot || this.ctl.throttle > 0); }
 
   step(h, world) {
+    if (this.heli) { this.stepHeli(h, world); return; }
     const d = this.def, c = this.ctl, p = this.root.position;
     const fwd = _f.set(0, 0, 1).applyQuaternion(this.q), up = _u.set(0, 1, 0).applyQuaternion(this.q), left = _l.set(1, 0, 0).applyQuaternion(this.q);
     const v = this.vel.length();
@@ -239,6 +245,47 @@ export class Plane {
     const ox = p.x, oy = p.y, oz = p.z;
     p.addScaledVector(this.vel, h);
     this.contact(world, ox, oy, oz, h);
+  }
+
+  // a helicopter: the throttle is the collective (the rotor's thrust along the mast), the stick tilts the rotor disc
+  // (the machine leans and goes that way), the rudder turns it on the spot. Hovers at about 55 % collective; with
+  // the engine dead the rotor gives little - it comes down (autorotation is not modelled: land it fast).
+  stepHeli(h, world) {
+    const d = this.def, c = this.ctl, p = this.root.position;
+    const m = this.mass;
+    let lift = 0;
+    if (this.engineOn) {
+      const alt = Math.max(0, p.y - 50);
+      lift = c.throttle * m * G * (d.liftK || 1.8) * Math.exp(-alt / 4000) * (0.3 + 0.7 * this.engineHp / 100);
+      if (this.pilot) this.fuel = Math.max(0, this.fuel - d.fuelUse * (0.3 + 0.7 * c.throttle) * h);
+    }
+    if (this.broken) lift *= 0.2;
+    // attitude: eased towards the stick (nose down = forward), the rudder yaws
+    const tT = this.onGround ? this.hTheta * 0.9 : THREE.MathUtils.clamp(c.sy, -1, 1) * 0.33;
+    const tP = this.onGround ? this.hPhi * 0.9 : THREE.MathUtils.clamp(c.sx, -1, 1) * 0.33;
+    this.hTheta += (tT - this.hTheta) * Math.min(1, h * 2.2);
+    this.hPhi += (tP - this.hPhi) * Math.min(1, h * 2.2);
+    let hd = this.heading + c.rud * (this.engineOn ? 0.8 : 0.1) * h;
+    if (this.broken) { hd += 2.2 * h; }
+    this.q.setFromEuler(_e.set(-this.hTheta, hd, this.hPhi, 'YXZ'));
+    const up = _u.set(0, 1, 0).applyQuaternion(this.q);
+    // forces: rotor thrust, weight, drag (top speed where the full tilt's push is spent), vertical damping
+    const F = _v2.set(0, -m * G, 0).addScaledVector(up, lift);
+    const v = this.vel.length();
+    const kD = m * G * Math.tan(0.33) / (d.vmax * d.vmax);
+    F.addScaledVector(this.vel, -kD * v);
+    F.y -= this.vel.y * m * 0.35;
+    this.liftOff = this.onGround && lift > m * G * 1.02;
+    this.vel.addScaledVector(F, h / m);
+    if (this.onGround) {
+      // on the skids / wheels: no sliding about
+      this.vel.x *= Math.max(0, 1 - h * 6); this.vel.z *= Math.max(0, 1 - h * 6);
+      if (!this.liftOff && this.vel.y < 0) this.vel.y = 0;
+    } else this.airTime += h;
+    const ox = p.x, oy = p.y, oz = p.z;
+    p.addScaledVector(this.vel, h);
+    this.contact(world, ox, oy, oz, h);
+    if (this.onGround && !this.wrecked) { this.hTheta *= 0.9; this.hPhi *= 0.9; }
   }
 
   liftCoef(a) {
@@ -411,7 +458,7 @@ export class Plane {
     this.root.traverse(o => {
       if (o.isMesh && o.material && !o.material.transparent) { o.material = o.material.clone(); o.material.color.multiplyScalar(0.25); }
     });
-    if (this.prop) { this.prop.userData.disc.visible = false; this.prop.userData.blades.visible = true; this.prop.rotation.z = 0.4; }
+    for (const pr of this.props) { pr.userData.disc.visible = false; pr.userData.blades.visible = true; pr.rotation.z = 0.4; }
     if (this.gear) this.gear.visible = false;
     this.root.updateMatrixWorld();
   }
@@ -471,10 +518,10 @@ export class Plane {
         while (this.bombs > n.bombs) { const i = list.length - this.bombs; if (this.bombMeshes[i]) this.bombMeshes[i].visible = false; this.bombs--; }
       }
       this.spin += ((18 + n.throttle * 70) - this.spin) * Math.min(1, dt * 1.5);
-      if (this.prop) {
-        this.prop.rotation.z += this.spin * dt;
-        this.prop.userData.blades.visible = this.spin <= 30;
-        this.prop.userData.disc.visible = this.spin > 30;
+      for (const pr of this.props) {
+        pr.rotation.z += this.spin * dt * (this.heli ? 0.45 : 1) * (pr.userData.dir || 1);
+        pr.userData.blades.visible = this.spin <= 30;
+        pr.userData.disc.visible = this.spin > 30;
       }
     }
     this.root.updateMatrixWorld();

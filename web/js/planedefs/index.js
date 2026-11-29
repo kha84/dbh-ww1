@@ -17,8 +17,12 @@ import bf109 from './bf109.js';
 import ju87 from './ju87.js';
 import spitfire from './spitfire.js';
 import il2 from './il2.js';
+// early helicopters (`heli`: planes.js stepHeli)
+import fw61 from './fw61.js';
+import fl282 from './fl282.js';
+import r4 from './r4.js';
 
-export const PLANE_DEFS = [camel, dr1, spad13, fokkerD7, po2, i16, bf109, ju87, spitfire, il2];
+export const PLANE_DEFS = [camel, dr1, spad13, fokkerD7, po2, i16, bf109, ju87, spitfire, il2, fw61, fl282, r4];
 export const PLANES = Object.fromEntries(PLANE_DEFS.map(d => [d.key, d]));
 for (const d of PLANE_DEFS) PALETTES[d.key] = d.palette;
 // in the order they flew first (the airfields down the road have the later ones)

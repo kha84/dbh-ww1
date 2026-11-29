@@ -10,6 +10,7 @@ export function createMotion(ctx) {
 
   // ================== player movement ==================
   function updateWalk(dt) {
+    if (state.onTrain && ctx.trainWalk) { ctx.trainWalk.update(dt); return; }        // walking about a train (trainwalk.js)
     const carrying = !!items.hands;
     const run = (keys['ShiftLeft'] || keys['ShiftRight']) && !carrying;
     let speed = state.crouch ? PLAYER_SPEED * 0.5 : (run ? PLAYER_RUN : PLAYER_SPEED);

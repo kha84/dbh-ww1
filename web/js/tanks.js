@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { WATER_LEVEL } from './world.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { HULLS, TURRETS, SYSTEM_PART, TANK_MG, SANDBAG, computeSpec, defaultParts } from './parts.js';
+import { HULLS, TURRETS, SYSTEM_PART, TANK_MG, SANDBAG, computeSpec, defaultParts, INERTIA_K, V_LOW, MU, G_ACC, A_MAX } from './parts.js';
 import { buildHull, buildTurret, buildGun, buildEngine, buildFuel, buildDrive,
          buildHullInterior, buildTurretInterior } from './models.js';
 import { buildSecondTurretInterior } from './interiors.js';
@@ -31,6 +31,36 @@ export function partVisual(part) {
   }
   return part.vis;
 }
+// bounds of an object's visible (not interior) geometry in the axes of `ref` (an ancestor), optionally filtered per vertex
+const _bv = new THREE.Vector3(), _bm = new THREE.Matrix4(), _bi = new THREE.Matrix4();
+function localBounds(obj, ref, out = new THREE.Box3(), keep = null) {
+  out.makeEmpty();
+  ref.updateMatrixWorld(true);
+  _bi.copy(ref.matrixWorld).invert();
+  obj.traverse(o => {
+    if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+    for (let q = o; q && q !== obj.parent; q = q.parent) if (q.userData.interior || q.userData.mark || q.userData.patch) return;
+    _bm.multiplyMatrices(_bi, o.matrixWorld);
+    const pa = o.geometry.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      _bv.fromBufferAttribute(pa, i).applyMatrix4(_bm);
+      if (!keep || keep(_bv)) out.expandByPoint(_bv);
+    }
+  });
+  return out;
+}
+// the barrel of a gun visual as a thin box in the gun's own axes (+Z along the bore): shells and bullets strike it
+function barrelBox(v) {
+  if (v.barrelBox) return v.barrelBox;
+  const L = v.muzzleLen || 1.2;
+  const b = localBounds(v.group, v.group, new THREE.Box3(), p => p.z > L * 0.45);
+  if (b.isEmpty()) b.set(new THREE.Vector3(-0.06, -0.06, 0), new THREE.Vector3(0.06, 0.06, L));
+  const r = Math.max(0.07, (b.max.x - b.min.x) / 2, (b.max.y - b.min.y) / 2) + 0.02;
+  const cx = (b.min.x + b.max.x) / 2, cy = (b.min.y + b.max.y) / 2;
+  v.barrelBox = new THREE.Box3(new THREE.Vector3(cx - r, cy - r, L * 0.2), new THREE.Vector3(cx + r, cy + r, Math.max(b.max.z, L)));
+  return v.barrelBox;
+}
+
 // colour of a part / of a tank type's stock paint
 export const partColor = part => part.paint ?? PALETTES[part.key].main;
 
@@ -242,6 +272,7 @@ const PINTLE_GEO = new THREE.CylinderGeometry(0.03, 0.045, 0.3, 8).translate(0, 
 let TANK_ID = 0;
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0), AX = new THREE.Vector3(1, 0, 0), AZ = new THREE.Vector3(0, 0, 1);
+const RAMP_LEN = 4.4;                // (trains.js RAMP)
 
 export class Tank {
   /** @type {((t: any, dx: number, dz: number, dh: number) => void) | null} a tank driven on the other machine was pushed (net.js) */
@@ -252,6 +283,10 @@ export class Tank {
     this.scene = scene;
     this.derelict = false;                       // a target hulk / roadside wreck (idle soldiers don't take it)
     this.caponier = null;                        // the pit of an ambush tank (Tank.sinkAt)
+    this.rare = false;                           // a rare machine (KV-6, Maus, Sturmtiger) met on its stretch of road
+    /** @type {{ v: any, x: number, z: number, dir: number } | null} on a flat car of a train (trains.js): the car's
+     *  axes (x across, z along; dir +1 facing the car's front), it goes with the train */
+    this.carrier = null;
     this.remote = false;                         // network play: driven on the other machine
     this.craneLock = false;                      // the repair-station crane is working on it
     /** @type {THREE.Vector3 | null} */
@@ -345,6 +380,8 @@ export class Tank {
     this.loot = { repair_kit: opts.kits || 0, torch: opts.torches || 0 };
     // spare armour plates stowed on board: their colours (a count = plates painted like the tank)
     this.plates = Array.isArray(opts.plates) ? [...opts.plates] : new Array(opts.plates || 0).fill(this.hullColor);
+    // fuel cans stowed on board: litres in each
+    this.cans = Array.isArray(opts.cans) ? [...opts.cans] : [];
     this.fire = null;                            // { t, max, source, selfOut }
     this.wrecked = false;
     this.sink = opts.sink || 0;
@@ -439,6 +476,9 @@ export class Tank {
     const Gv = this.parts.gun ? partVisual(this.parts.gun) : null;
     this.vis.turretBox = T ? T.box : null;
     this.vis.muzzleLen = Gv ? Gv.muzzleLen : 1.2;
+    this.vis.gunVis = Gv;
+    // the external fuel tanks: the module box is the real shape of the fitted set (in hull axes)
+    this.vis.fuelBox = this.parts.fuel ? localBounds(partVisual(this.parts.fuel).group, this.root) : null;
     this.vis.sightY = T ? T.sightY : 0.35;
     this.gun = this.gunPivot();
     if (this.hull.ringHole) this.hull.ringHole.visible = !T;
@@ -623,6 +663,95 @@ export class Tank {
     if (e <= 0 || t <= 0) return 0;
     return this.def.accel * (0.35 + 0.65 * e / 100) * (0.4 + 0.6 * t / 100);
   }
+  // on a flat car: carried by the train; while the train stands it can drive along the deck, over to the next flat,
+  // or down the ramps at the open end of the train (and off: physics as usual again)
+  carriedStep(dt, world) {
+    const cr = this.carrier, v = cr.v, T = v.train;
+    if (T.removed) { this.carrier = null; return; }
+    const c = this.controls;
+    if (!this.operated || this.craneLock) { c.throttle = 0; c.steer = 0; c.brake = 1; }
+    const standing = Math.abs(T.speed) < 0.2;
+    const maxS = standing ? Math.min(this.maxSpeedEff, 2.5) : 0;
+    this.speed += this.driveAccel(null, maxS, dt) * dt;
+    if (c.brake) this.speed *= Math.pow(0.02, dt);
+    this.speed = THREE.MathUtils.clamp(this.speed, -maxS * 0.6, maxS);
+    cr.z += this.speed * dt * cr.dir;
+    cr.x *= Math.max(0, 1 - dt);                       // the chocks / guide it to the middle
+    const L = v.len / 2, vs = T.vehicles, i = vs.indexOf(v);
+    const e = cr.z > 0 ? 1 : -1;
+    let drop = 0, rampTilt = 0;
+    if (Math.abs(cr.z) > L) {
+      const nb = vs[i - e];                            // (e > 0: the car in front, i - 1)
+      const rp = v.ramp;
+      if (nb && nb.def.tankDeck) {
+        // over the buffers onto the next flat
+        cr.z -= e * (L + 0.15 + nb.len / 2);
+        cr.v = nb;
+        return this.carriedStep(0, world);
+      } else if (!nb && e < 0 && rp && rp.down) {
+        // down the ramp
+        const along = Math.abs(cr.z) - L;
+        drop = along * Math.sin(rp.a);
+        rampTilt = rp.a * (cr.dir === e ? 1 : -1);
+        if (along > RAMP_LEN * Math.cos(rp.a) - 0.2 && this.speed * cr.dir * e > 0) {
+          // off: on the ground again
+          this.carrier = null;
+          const p = this.root.position;
+          T.local(v, cr.x, 0, cr.z, p);
+          p.y = world.heightAt(p.x, p.z);
+          this.heading = v.heading + (cr.dir > 0 ? 0 : Math.PI);
+          return;
+        }
+      } else {
+        cr.z = e * L;
+        this.speed = 0;
+      }
+    }
+    const p = this.root.position;
+    T.local(v, cr.x, v.def.deck - drop, cr.z, p);
+    this.heading = v.heading + (cr.dir > 0 ? 0 : Math.PI);
+    const k = Math.min(1, dt * 6 + (dt === 0 ? 1 : 0));
+    this.tiltX += ((v.root.rotation.x * cr.dir) + rampTilt - this.tiltX) * k;
+    this.tiltZ += (0 - this.tiltZ) * k;
+    this.velocity.copy(T.velocity).addScaledVector(_v.set(Math.sin(this.heading), 0, Math.cos(this.heading)), this.speed);
+    this.speedKmh = Math.abs(this.speed) * 3.6;
+    for (const w of this.vis.wheels) w.rotation.x += this.speed * dt / this.vis.wheelR;
+    if (this.team === 'player' && this.playerInside) {
+      this.fuel = Math.max(0, this.fuel - this.def.fuelUse * (0.12 + 0.88 * Math.abs(c.throttle)) * dt);
+    }
+  }
+
+  // acceleration along the hull (m/s²): the engine's force (power / speed, at most the grip of the tracks) against
+  // rolling and the slope, the mass with its rotating parts (parts.js ETA / FROLL / MU / INERTIA_K). Without
+  // throttle: rolling + engine braking slow it down (never past a stop)
+  driveAccel(world, maxS, dt) {
+    const d = this.def, c = this.controls, v = this.speed;
+    const m = d.mass || d.weight * 1000, me = m * INERTIA_K;
+    const go = Math.max(0.15, this.goingK);
+    const roll = d.froll * (1 + (1 - go) * 3) * m * G_ACC;          // mud and water: much more rolling resistance
+    // the slope along the hull
+    let slope = 0;
+    if (world) {
+      const p = this.root.position, dx = Math.sin(this.heading) * 2, dz = Math.cos(this.heading) * 2;
+      slope = THREE.MathUtils.clamp((world.heightAt(p.x + dx, p.z + dz) - world.heightAt(p.x - dx, p.z - dz)) / 4, -0.6, 0.6);
+    }
+    const sgV = v > 0.05 ? 1 : v < -0.05 ? -1 : 0;
+    if (c.throttle !== 0 && maxS > 0) {
+      const e = this.hp.engine, t = this.hp.transmission;
+      const p = d.peff * (0.35 + 0.65 * e / 100) * (0.4 + 0.6 * t / 100) * (this.bump > 0 ? 0.3 : 1);
+      const F = Math.min(p / Math.max(Math.abs(v), V_LOW), MU * go * m * G_ACC) * Math.abs(c.throttle);
+      const dir = Math.sign(c.throttle);
+      let a = (dir * F - (sgV || dir) * roll - m * G_ACC * slope) / me;
+      // the driver's gear changes: no faster than A_MAX (a car: its own cap)
+      const cap = d.accelCap || A_MAX;
+      a = THREE.MathUtils.clamp(a, -cap * 1.5, cap);
+      return a;
+    }
+    const stop = -v / Math.max(dt, 1e-3);
+    if (!sgV) return stop;                                 // standing: stays put (held by the brakes / gears)
+    const a = -sgV * (roll / me + 1.4 + Math.max(0, slope * sgV) * G_ACC * 0.5);
+    return Math.abs(a * dt) > Math.abs(v) ? stop : a;
+  }
   get turnEff() {
     const t = this.hp.transmission;
     return t <= 0 || this.bayOpen ? 0 : this.def.turn * (0.35 + 0.65 * t / 100);
@@ -660,15 +789,15 @@ export class Tank {
     const c = this.controls;
     if (!this.operated || this.craneLock) { c.throttle = 0; c.steer = 0; c.brake = 1; }
 
-    if (dt > 0 && world) {
+    if (this.carrier && dt > 0 && world) this.carriedStep(dt, world);
+    else if (dt > 0 && world) {
       const s0 = this.speed;
       // wading through water / swamp mud slows the tank down (eased: no sudden stop at the water's edge)
       const go = world.going ? world.going(p.x, p.z) : 1;
       this.goingK += (go - this.goingK) * Math.min(1, dt * 1.5);
       const maxS = this.maxSpeedEff * this.goingK;
       if (this.bump > 0) this.bump -= dt;
-      if (c.throttle !== 0 && maxS > 0) this.speed += c.throttle * this.accelEff * (this.bump > 0 ? 0.3 : 1) * dt;
-      else this.speed *= Math.pow(0.25, dt);
+      this.speed += this.driveAccel(world, maxS, dt) * dt;
       if (c.brake) this.speed *= Math.pow(0.02, dt);
       this.speed = Math.max(-maxS * 0.45, Math.min(maxS, this.speed));
       if (Math.abs(this.speed) < 0.01) this.speed = 0;
@@ -793,14 +922,44 @@ export class Tank {
   // the grip of its own weight) beats the other's hold on the ground: its weight, braked tracks of a crewed tank, tracks
   // turned across the push holding harder than rolling ones (a crewless or burnt-out tank rolls on free tracks). The
   // pushed tank turns when pushed off its centre. Not driving into it (or too weak) - this tank is stopped by it.
+  // the footprint of the hull on the ground: centre and half sizes in hull axes (a little inside the box: the track
+  // edges and stowage overhangs are rounded off)
+  footprint() {
+    const b = this.vis.hullBox;
+    return { cx: (b.min.x + b.max.x) / 2, cz: (b.min.z + b.max.z) / 2,
+             hx: (b.max.x - b.min.x) / 2 * 0.94, hz: (b.max.z - b.min.z) / 2 * 0.96 };
+  }
+  // overlap of two footprints (rectangles turned by the headings, separating axes): { nx, nz } = unit normal from this
+  // tank towards the other, pen = how deep they overlap; null when apart
+  overlapTank(o) {
+    const A = this.footprint(), B = o.footprint();
+    const ha = this.heading, hb = o.heading;
+    // hull axes in the world: local +X = (cos h, -sin h), local +Z (forward) = (sin h, cos h)
+    const axA = Math.cos(ha), azA = -Math.sin(ha), fxA = Math.sin(ha), fzA = Math.cos(ha);
+    const axB = Math.cos(hb), azB = -Math.sin(hb), fxB = Math.sin(hb), fzB = Math.cos(hb);
+    const p = this.root.position, q = o.root.position;
+    const cax = p.x + axA * A.cx + fxA * A.cz, caz = p.z + azA * A.cx + fzA * A.cz;
+    const cbx = q.x + axB * B.cx + fxB * B.cz, cbz = q.z + azB * B.cx + fzB * B.cz;
+    const dx = cbx - cax, dz = cbz - caz;
+    const rA = Math.hypot(A.hx, A.hz), rB = Math.hypot(B.hx, B.hz);
+    if (dx * dx + dz * dz > (rA + rB) * (rA + rB)) return null;
+    let best = Infinity, bnx = 0, bnz = 0;
+    for (const [lx, lz] of [[axA, azA], [fxA, fzA], [axB, azB], [fxB, fzB]]) {
+      const ra = A.hx * Math.abs(axA * lx + azA * lz) + A.hz * Math.abs(fxA * lx + fzA * lz);
+      const rb = B.hx * Math.abs(axB * lx + azB * lz) + B.hz * Math.abs(fxB * lx + fzB * lz);
+      const dist = dx * lx + dz * lz;
+      const ov = ra + rb - Math.abs(dist);
+      if (ov <= 0) return null;
+      if (ov < best) { best = ov; const sg = dist < 0 ? -1 : 1; bnx = lx * sg; bnz = lz * sg; }
+    }
+    return { nx: bnx, nz: bnz, pen: best };
+  }
+
   collideTank(o, dt, world, s0) {
     const p = this.root.position, q = o.root.position;
-    const rr = (this.def.radius + o.def.radius) * 0.75;
-    let nx = q.x - p.x, nz = q.z - p.z;
-    const d2 = nx * nx + nz * nz;
-    if (d2 >= rr * rr || d2 < 1e-6) return;
-    const d = Math.sqrt(d2);
-    nx /= d; nz /= d;
+    const ov = this.overlapTank(o);
+    if (!ov) return;
+    const nx = ov.nx, nz = ov.nz;
     const drive = this.pushDrive(nx, nz);
     if (!drive.F) {
       // the other one drives into this one: its own update does the pushing
@@ -822,7 +981,7 @@ export class Tank {
         this.speed = drive.sg * v;
         this.pushT = 0.2;
         // the other tank is shoved out of the way, turned when pushed off its centre
-        const pen = rr - d;
+        const pen = ov.pen;
         const fx = Math.sin(this.heading) * drive.sg, fz = Math.cos(this.heading) * drive.sg;
         const turn = -(nz * fx - nx * fz) * pen / (o.def.radius * 0.75) * 0.6;
         const ox = q.x, oz = q.z;
@@ -839,13 +998,13 @@ export class Tank {
           if (Tank.onPush) Tank.onPush(o, mx, mz, turn);
         }
         // what it could not give way (against a wall, a railing): this one stays out of it
-        const ex = q.x - p.x, ez = q.z - p.z, e = Math.hypot(ex, ez);
-        if (e < rr && e > 1e-6) { p.x = q.x - ex / e * rr; p.z = q.z - ez / e * rr; }
+        const left = this.overlapTank(o);
+        if (left) { p.x -= left.nx * left.pen; p.z -= left.nz * left.pen; }
         return;
       }
     }
-    p.x = q.x - nx * rr;
-    p.z = q.z - nz * rr;
+    p.x -= nx * ov.pen;
+    p.z -= nz * ov.pen;
     if (this.soft) this.knock(Math.abs(this.speed));
     this.speed *= Math.pow(0.05, dt);
   }
@@ -992,7 +1151,10 @@ export class Tank {
     const lp = this.root.worldToLocal(_v.copy(tgt));
     this.hull.aux.forEach((a, i) => {
       const p = a.group.position;
-      const want = THREE.MathUtils.clamp(Math.atan2(lp.x - p.x, lp.z - p.z), a.arc[0], a.arc[1]);
+      // an arc past PI (a rear turret: [0.6, 5.7]) wraps round the back
+      let ang = Math.atan2(lp.x - p.x, lp.z - p.z);
+      if (a.arc[1] > Math.PI && ang < a.arc[0]) ang += Math.PI * 2;
+      const want = THREE.MathUtils.clamp(ang, a.arc[0], a.arc[1]);
       const r = (a.speed || 1) * dt;
       this.auxYaw[i] += THREE.MathUtils.clamp(want - this.auxYaw[i], -r, r);
       a.group.rotation.y = this.auxYaw[i];
@@ -1056,6 +1218,7 @@ export class Tank {
       pos: this.muzzleWorld(new THREE.Vector3()),
       vel: dir.multiplyScalar(this.def.shellSpeed),
       pen: this.def.pen, dmg: this.def.dmg, owner: this,
+      ...(this.def.flak ? { flak: true, light: true, crater: 0 } : {}),       // AA guns: proximity-fused, small bursts
     };
   }
 
@@ -1266,6 +1429,9 @@ export class Tank {
     const S = this.secondTurret;
     if (S) v.push({ part: 'turret', box: S.box, obj: S.group });
     if (this.hull.aux) for (const a of this.hull.aux) v.push({ part: 'hull', box: a.box, obj: a.group });
+    // the barrel sticking out of the turret (or the Mark V mount): a hit there strikes the gun itself
+    const Gv = this.vis.gunVis;
+    if (Gv && Gv.group.parent) v.push({ part: 'gun', box: barrelBox(Gv), obj: Gv.group });
     return v;
   }
 
@@ -1280,6 +1446,11 @@ export class Tank {
     if (m.gunMount) {
       const p = h.mount, s = m.small ? 0.25 : 0.4;
       out.min.set(p.x - s, p.y - s, p.z - (m.small ? 0.6 : 0.2)); out.max.set(p.x + s, p.y + s, p.z + (m.small ? 0 : 1.4));
+      return out;
+    }
+    if (m.fuelMount && this.vis.fuelBox && !this.vis.fuelBox.isEmpty()) {
+      const b = this.vis.fuelBox;
+      out.min.set(b.min.x - 0.03, b.min.y - 0.03, b.min.z - 0.03); out.max.set(b.max.x + 0.03, b.max.y + 0.03, b.max.z + 0.03);
       return out;
     }
     if (m.fuelMount) {

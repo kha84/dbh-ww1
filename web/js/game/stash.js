@@ -8,6 +8,8 @@ import { WEAPONS, GRENADES, CAT_NAMES, isSmall, weaponLabel } from '../weapons.j
 import { $ } from './dom.js';
 
 export const PLATES_MAX = 4;         // spare plates a tank can carry
+// fuel cans a vehicle can carry: a tank / personnel carrier 4, a car 2, a motorcycle 1
+export const cansMax = t => t.def.car === 'moto' ? 1 : t.soft ? 2 : 4;
 
 export function createStash(ctx) {
   const { camera, closeCrane, closeRepair, fx, items, keys, lookDir, msg, player, sfx, state } = ctx;
@@ -31,6 +33,16 @@ export function createStash(ctx) {
     items.hands = null;
     sfx.click();
     msg(`Бронелист уложен в ${t.def.name} (${t.plates.length}/${PLATES_MAX})`, '#9fd0ff');
+  }
+
+  function stowCan(t) {
+    const max = cansMax(t);
+    if (t.cans.length >= max) { msg(`В ${t.def.name} больше не уложить — ${max} канистр${max === 1 ? 'а' : 'ы'} максимум`); return; }
+    t.cans.push(Math.round(items.handCan.fuel * 10) / 10);
+    items.hands = null;
+    items.handCan = null;
+    sfx.click();
+    msg(`Канистра уложена в ${t.def.name} (${t.cans.length}/${max}) — удерживай F, чтобы залить топливо, не укладывая`, '#e8c96a');
   }
 
   function loadShells(t) {
@@ -93,6 +105,8 @@ export function createStash(ctx) {
         note: t.plates.length > 0 ? `${t.plates.map(swatch).join('')} ${t.plates.length}/${PLATES_MAX}` + (handsFree ? '' : ' — руки заняты') : 'нет' },
       gun && { id: 'shells', label: `Снаряды ${gun.caliber} в руки`, ok: ammo > 0 && handsFree,
         note: ammo > 0 ? `${ammo} шт. — ящик до ${SHELLS_PER_BOX}` + (handsFree ? '' : ', руки заняты') : 'нет' },
+      { id: 'can', label: 'Канистру в руки', ok: t.cans.length > 0 && handsFree,
+        note: t.cans.length ? `${t.cans.map(l => Math.round(l) + ' л').join(', ')} (${t.cans.length}/${cansMax(t)})` + (handsFree ? '' : ' — руки заняты') : 'нет' },
       { id: 'bag', label: 'Снять мешок с песком', ok: t.bags.length > 0 && handsFree,
         note: t.bags.length ? `${t.bags.length}/${SANDBAG.max}` + (handsFree ? '' : ' — руки заняты') : 'нет' },
       { id: 'arms', label: 'Оружие и патроны →', ok: true,
@@ -122,7 +136,7 @@ export function createStash(ctx) {
       html += `<div class="opt ${o.ok ? '' : 'off'}"><span><b>${i + 1}</b>${o.label}</span><span>${o.note}</span></div>`;
     });
     html += arms ? `<div class="foot"><b>0</b> — назад · F / ESC — закрыть · патроны калибра пулемёта питают пулемёт танка</div>`
-      : `<div class="foot">Цифра — взять · F / ESC — закрыть<br>С бронелистом, ящиком снарядов или мешком с песком в руках у танка: <b>E</b> — уложить / зарядить</div>`;
+      : `<div class="foot">Цифра — взять · F / ESC — закрыть<br>С бронелистом, канистрой, ящиком снарядов или мешком с песком в руках у танка: <b>E</b> — уложить / зарядить</div>`;
     repairEl.innerHTML = html;
     repairEl.style.display = 'block';
   }
@@ -194,6 +208,15 @@ export function createStash(ctx) {
       items.plateColor = t.plates.pop();
       items.hands = 'plate';
       msg(`Бронелист (${colorName(items.plateColor)}) вынут из ${t.def.name} (осталось ${t.plates.length})`, '#9fd0ff');
+      closeStash();
+    } else if (o.id === 'can') {
+      // the fullest one
+      let k = 0;
+      t.cans.forEach((l, i) => { if (l > t.cans[k]) k = i; });
+      const fuel = t.cans.splice(k, 1)[0];
+      items.hands = 'canister';
+      items.handCan = { fuel };
+      msg(`В руках: канистра (${Math.round(fuel)} л) — удерживай F у танка, чтобы залить`, '#e8c96a');
       closeStash();
     } else if (o.id === 'shells') {
       const key = shellKey(t);
@@ -364,5 +387,5 @@ export function createStash(ctx) {
     }
   }
 
-  return { placeSandbag, stowPlate, loadShells, sumAmmo, grenText, openStash, closeStash, renderStash, doStash, dropHeld, paintJob, nextSpray, updateHold };
+  return { placeSandbag, stowPlate, stowCan, loadShells, sumAmmo, grenText, openStash, closeStash, renderStash, doStash, dropHeld, paintJob, nextSpray, updateHold };
 }

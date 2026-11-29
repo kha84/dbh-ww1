@@ -3,7 +3,7 @@
 // and post-processing (ambient occlusion, bloom, FXAA). `three` is the WebGPU build of three.js (vite.config.js
 // aliases it), so every module shares one copy.
 //   ?backend=webgl  force WebGL 2     ?q=low|medium|high  graphics quality (else the saved one / by the backend)
-//   ?tod=H  start at H o'clock     ?daylen=M  minutes of a whole day at the daytime pace (night runs 3x; 0: the time stands still)
+//   ?tod=H  start at H o'clock     ?daylen=M  minutes of a whole day at the daytime pace (night runs 6x; 0: the time stands still)
 //   ?noshadows=1 ?nofog=1 ?noclouds=1 ?noaa=1 ?nopost=1 ?noao=1 ?nobloom=1 ?bloomT=0.1 ?bloomS=0.9 ?logdepth=1
 import * as THREE from 'three/webgpu';
 import { pass, mrt, output, normalView, vec4, renderOutput, uniform, float, instancedBufferAttribute } from 'three/tsl';
@@ -71,7 +71,7 @@ export function saveQuality(q) { try { localStorage.setItem(QUALITY_KEY, q); } c
 
 // ===================================================================== sky
 // the long summer day: sunrise / sunset (hours)
-const SUNRISE = 4.5, SUNSET = 20.5;
+const SUNRISE = 4.5, SUNSET = 20.5, NIGHT_PACE = 6;
 const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const _c1 = new THREE.Color(), _c2 = new THREE.Color();
 const mixHex = (a, b, t, out) => out.set(a).lerp(_c2.set(b), t);
@@ -159,8 +159,8 @@ export function createSky(scene, camera, dbg, viewDist) {
   clouds.renderOrder = 1;
 
   // time of day (hours): a long summer day (sunrise 4:30, sunset 20:30) and a short night - in `dayLen` minutes of
-  // daytime clock the night passes three times as fast (24 min of day, 4 min of night by default)
-  const dl = dbg.has('daylen') ? parseFloat(dbg.get('daylen')) : 36;
+  // daytime clock the night passes NIGHT_PACE times as fast (36 min of day, ~2.5 min of deep night by default)
+  const dl = dbg.has('daylen') ? parseFloat(dbg.get('daylen')) : 54;
   const t = { tod: dbg.has('tod') ? parseFloat(dbg.get('tod')) % 24 : 9, dayLen: dl };
   const sunDir = new THREE.Vector3(), lightDir = new THREE.Vector3();
   const env = { night: 0, sunUp: 1, exposure: 1.05 };
@@ -210,7 +210,7 @@ export function createSky(scene, camera, dbg, viewDist) {
   function update(dt, anchor) {
     if (t.dayLen > 0) {
       const night = t.tod < SUNRISE - 0.5 || t.tod > SUNSET + 0.5;
-      setTime(t.tod + dt * 24 / (t.dayLen * 60) * (night ? 3 : 1));
+      setTime(t.tod + dt * 24 / (t.dayLen * 60) * (night ? NIGHT_PACE : 1));
     }
     const d = sun.userData.dir;
     sun.position.set(anchor.x + d.x * 250, anchor.y + d.y * 250, anchor.z + d.z * 250);

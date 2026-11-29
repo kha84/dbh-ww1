@@ -1,44 +1,88 @@
-// What is met where: difficulty grows along the road; tank types, weapons and loot are picked by it
-import { TANK_TIERS, APC_TIERS, CAR_TIERS, MOTO_TIERS } from './parts.js';
+// What is met where: the road runs through the years ("verst posts" show the year as the kilometre): every
+// Z_PER_TIER metres the next tank type of TANK_TIERS comes into service; tank types, vehicles, weapons and loot are
+// picked from what exists by then (the newest the most often), never from the future.
+import { TANK_TIERS, APC_TIERS, CAR_TIERS, MOTO_TIERS, TANK_YEAR } from './parts.js';
 import { WEAPONS, GRENADES, CALIBERS, SMALL_CATS } from './weapons.js';
 
-export const HARD_Z = 9000;           // metres of road until the most advanced machines are common
+export const Z_PER_TIER = 600;                               // metres of road per tank type
+const NT = TANK_TIERS.length;
+const TY = TANK_TIERS.map(k => TANK_YEAR[k]);
+export const HARD_Z = Z_PER_TIER * (NT - 1);                 // the newest tank type comes into service here
+export const START_YEAR = TY[0], END_YEAR = TY[NT - 1];
 
-// 0 at the start of the road .. 1 far away
+// 0 at the start of the road .. 1 where the newest tank comes into service (linear in road distance = tank tiers)
 export function difficultyAt(z) { return Math.max(0, Math.min(1, z / HARD_Z)); }
+// the year at difficulty d: between the years of the tank types coming into service one after another
+export function yearOfD(d) {
+  const c = Math.max(0, Math.min(1, d)) * (NT - 1), i = Math.floor(c);
+  if (i >= NT - 1) return TY[NT - 1];
+  return TY[i] + (TY[i + 1] - TY[i]) * (c - i);
+}
+// the year on the road at z (the verst posts show Math.floor of it)
+export function yearAt(z) { return yearOfD(difficultyAt(z)); }
+// where the road reaches a year (the first z with yearAt(z) >= y)
+export function zOfYear(y) {
+  if (y <= TY[0]) return 0;
+  for (let i = 0; i < NT - 1; i++) {
+    if (y <= TY[i + 1]) return (i + (TY[i + 1] > TY[i] ? (y - TY[i]) / (TY[i + 1] - TY[i]) : 1)) * Z_PER_TIER;
+  }
+  return HARD_Z;
+}
 
-// tank type for difficulty d: centred on the tier matching d, spread over the neighbours
+// newest-first weights: the type that came last is the most common, the older ones are still around
+const NEWEST_W = [1, 0.55, 0.28, 0.12];
+function pickWeighted(r, keys, weights) {
+  let sum = 0;
+  for (const w of weights) sum += w;
+  let x = r() * sum;
+  for (let i = 0; i < keys.length; i++) if ((x -= weights[i]) <= 0) return keys[i];
+  return keys[keys.length - 1];
+}
+
+// tank type for difficulty d: the tiers already in service (index up to d * (NT - 1)), the newest ones the most often;
+// no jumps forward
 export function pickTankKey(r, d) {
-  const n = TANK_TIERS.length;
-  const c = d * (n - 1);
-  const i = Math.round(c + (r() - 0.5) * 3);
-  return TANK_TIERS[Math.max(0, Math.min(n - 1, i))];
+  const top = Math.min(NT - 1, Math.floor(Math.max(0, Math.min(1, d)) * (NT - 1) + 1e-6));
+  const keys = [], ws = [];
+  for (let k = 0; k < NEWEST_W.length && top - k >= 0; k++) { keys.push(TANK_TIERS[top - k]); ws.push(NEWEST_W[k]); }
+  return pickWeighted(r, keys, ws);
 }
 
-// personnel carrier for difficulty d (the one of the matching era, sometimes the one before / after)
-export function pickApcKey(r, d) {
-  const n = APC_TIERS.length;
-  const i = Math.round(d * (n - 1) + (r() - 0.5) * 1.6);
-  return APC_TIERS[Math.max(0, Math.min(n - 1, i))];
+// vehicle type of a list ordered by year for a year: the ones that exist by then, newest the most often, older ones
+// still in use now and then (the first type when none exists yet)
+export function pickByYear(tiers, r, year, yearOf = k => TANK_YEAR[k]) {
+  let top = 0;
+  for (let i = 0; i < tiers.length; i++) if (yearOf(tiers[i]) <= year) top = i;
+  const keys = [], ws = [];
+  for (let k = 0; top - k >= 0; k++) { keys.push(tiers[top - k]); ws.push(NEWEST_W[k] ?? 0.06); }
+  return pickWeighted(r, keys, ws);
 }
 
-// car / motorcycle for difficulty d (the ones of the matching era, sometimes older / newer)
-const pickTier = (tiers, r, d, spread = 2.4) => {
-  const n = tiers.length;
-  const i = Math.round(d * (n - 1) + (r() - 0.5) * spread);
-  return tiers[Math.max(0, Math.min(n - 1, i))];
-};
-export const pickCarKey = (r, d) => pickTier(CAR_TIERS, r, d);
-export const pickMotoKey = (r, d) => pickTier(MOTO_TIERS, r, d);
+// personnel carrier / car / motorcycle for difficulty d: by the year
+export const pickApcKey = (r, d) => pickByYear(APC_TIERS, r, yearOfD(d));
+export const pickCarKey = (r, d) => pickByYear(CAR_TIERS, r, yearOfD(d));
+export const pickMotoKey = (r, d) => pickByYear(MOTO_TIERS, r, yearOfD(d));
 
-// era weights by difficulty: WW1 guns early, post-war ones far down the road
+// era weights by the year: WW1 arms (era 1) early, WW2 ones (2) from the late twenties, post-war ones (3) only after
+// 1946
 function eraWeights(d) {
-  return { 1: Math.max(0.05, 0.7 - d * 1.4), 2: 0.6 - Math.abs(d - 0.4) * 0.6, 3: Math.max(0.02, d * 1.3 - 0.2) };
+  const y = yearOfD(d);
+  return {
+    1: Math.max(0.04, Math.min(1, (1936 - y) / 14)),
+    2: y < 1924 ? 0 : Math.max(0.1, Math.min(1, 1 - Math.abs(y - 1942) / 16)),
+    3: y < 1946 ? 0 : Math.max(0.1, Math.min(1, (y - 1946) / 14)),
+  };
 }
 function pickByEra(r, keys, eraOf, d) {
   const w = eraWeights(d);
   let sum = 0;
   for (const k of keys) sum += w[eraOf(k)];
+  if (sum <= 0) {
+    // nothing of this kind exists yet: the oldest there is
+    const lo = Math.min(...keys.map(eraOf));
+    keys = keys.filter(k => eraOf(k) === lo);
+    return keys[Math.floor(r() * keys.length)];
+  }
   let x = r() * sum;
   for (const k of keys) { if ((x -= w[eraOf(k)]) <= 0) return k; }
   return keys[keys.length - 1];

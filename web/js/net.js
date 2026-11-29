@@ -174,9 +174,9 @@ function tankState(t) {
     hp: { hull: r2(t.hp.hull), transmission: r2(t.hp.transmission), ammo: r2(t.hp.ammo) },
     ammo: Math.floor(t.ammo),
     cargo: { weapons: t.cargo.weapons.map(weaponData), ammo: { ...t.cargo.ammo }, grenades: { ...t.cargo.grenades } },
-    mg: weaponData(t.mg), bags: t.bags.length, ext: t.extinguishers, loot: { ...t.loot }, plates: [...t.plates],
+    mg: weaponData(t.mg), bags: t.bags.length, ext: t.extinguishers, loot: { ...t.loot }, plates: [...t.plates], cans: [...t.cans],
     paint: t.paint, patches: patchData(t), wrecked: t.wrecked, derelict: !!t.derelict, bay: t.bayOpen, sink: t.sink,
-    cap: t.caponier ? { x: t.caponier.x, z: t.caponier.z, h: t.caponier.heading } : null,
+    cap: t.caponier ? { x: t.caponier.x, z: t.caponier.z, h: t.caponier.heading, H: t.caponier.h, hs: t.caponier.heights() } : null,
     troops: (t.troops || []).length,
     fire: t.fire ? { source: t.fire.source, selfOut: t.fire.selfOut, t: r2(t.fire.t), ext: t.fire.extinguish > 0 } : null,
   };
@@ -184,6 +184,7 @@ function tankState(t) {
 
 // bring a tank in line with a received state (parts are swapped only when their type differs)
 function applyTankState(t, st) {
+  if (st.cap && t.caponier && t.caponier.setHeights) t.caponier.setHeights(st.cap.hs);    // berms shot down on the host
   for (const kind of ['turret', 'engine', 'fuel', 'drive', 'gun']) {
     const want = st.parts[kind], have = t.parts[kind];
     if (kind === 'turret') {
@@ -221,6 +222,7 @@ function applyTankState(t, st) {
   t.extinguishers = st.ext;
   t.loot = { ...st.loot };
   t.plates = [...st.plates];
+  t.cans = [...(st.cans || [])];
   t.derelict = st.derelict;
   if (st.paint != null && st.paint !== t.paint) t.paintTank(st.paint);
   const pk = JSON.stringify(st.patches);
@@ -242,12 +244,14 @@ const hpOf = t => Object.fromEntries(HP_KEYS.map(k => [k, t.hp[k]]));
 
 // planes: what the other machine must know besides the pose (sent when it changes)
 const planeState = p => ({ key: p.key, hp: Math.round(p.hp), e: Math.round(p.engineHp), f: Math.round(p.fuel), a: p.ammo.map(Math.round),
-                           s: p.shells.map(Math.round), b: p.bombs, u: p.used ? 1 : 0, h: p.home ?? null, w: p.wrecked ? 1 : 0 });
+                           s: p.shells.map(Math.round), b: p.bombs, u: p.used ? 1 : 0, h: p.home ?? null, w: p.wrecked ? 1 : 0,
+                           t: p.team === 'enemy' ? 1 : 0 });
 function applyPlaneState(p, st) {
   p.hp = st.hp; p.engineHp = st.e; p.fuel = st.f;
   p.ammo = [...st.a]; p.shells = [...st.s];
   p.setBombs(st.b);
   p.used = !!st.u;
+  p.team = st.t ? 'enemy' : p.team === 'enemy' ? 'neutral' : p.team;      // an air raid's plane
   if (st.h != null) p.home = st.h;
 }
 // put a plane exactly at a pose (netPose array)
@@ -833,7 +837,7 @@ export class Net {
       t.netOwner = 'host';
       t.remote = true;
       this.byNid.set(t.nid, t);
-      if (st.cap) { t.caponier = buildCaponier(G.world, st.cap.x, st.cap.z, st.cap.h); t.caponier.heading = st.cap.h; }
+      if (st.cap) { t.caponier = buildCaponier(G.world, st.cap.x, st.cap.z, st.cap.h, { h: st.cap.H, heights: st.cap.hs }); t.caponier.heading = st.cap.h; }
       t.sink = st.sink || 0;
       t.setNetPose(m.pose, true);
     }

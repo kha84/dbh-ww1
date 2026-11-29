@@ -20,6 +20,13 @@ import t28 from './t28.js';
 import t35 from './t35.js';
 import pz4 from './pz4.js';
 import sherman from './sherman.js';
+// rare machines (`rare`: not in the tiers, met now and then - ai.js)
+import kv6 from './kv6.js';
+import maus from './maus.js';
+import sturmtiger from './sturmtiger.js';
+// self-propelled AA guns (`aa`: ride with the enemy's columns, fire at planes)
+import wirbelwind from './wirbelwind.js';
+import shilka from './shilka.js';
 // armoured personnel carriers
 import markIX from './markIX.js';
 import sdkfz251 from './sdkfz251.js';
@@ -49,6 +56,7 @@ import ural62 from './ural62.js';
 import klr250 from './klr250.js';
 
 export const TANK_DEFS = [ft, markV, vickers, t26, t28, t35, type89, pz2, bt7, charb1, sherman, pz4, t44, is2, t55, avre, leo2, abrams,
+  kv6, maus, sturmtiger, wirbelwind, shilka,
   markIX, sdkfz251, btr152, m113, btr80,
   renaultAG, fordT, gazA, emka, horch901, kubel, willys, gaz67, uaz469, hmmwv,
   harleyJ, triumphH, bmwR12, bsaM20, zundapp, harleyWLA, bmwR75, m72, ural62, klr250];

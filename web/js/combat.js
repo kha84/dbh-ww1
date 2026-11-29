@@ -166,7 +166,8 @@ const _zero = new THREE.Vector3(), _r = new THREE.Vector3(), _up = new THREE.Vec
 
 // ===================================================================== combat
 const _inv = new THREE.Matrix4();
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
+const FLAK_R = 9;                 // m: an AA shell bursts this close to a plane (s.flakR scales it)
 const _box = new THREE.Box3();
 const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -273,10 +274,21 @@ export class Combat {
       }
     }
     // planes
+    const segLen = p0.distanceTo(p1);
+    s.flown = (s.flown || 0) + segLen;
+    const team = s.owner && (s.owner.team || (s.owner.plane && s.owner.plane.team));
     for (const pl of this.planes) {
       if ((s.owner && s.owner.plane === pl) || (!s.owner && pl.remoteUse)) continue;   // (its own shells, flown here as copies)
+      if (pl.wrecked || (team === 'enemy' && pl.team === 'enemy')) continue;           // the enemy's AA spares its planes
       const tt = pl.hitSegment(p0, p1);
       if (tt !== null && (!best || tt < best.t)) best = { t: tt, kind: 'plane', plane: pl };
+      // flak (AA shells): a time / proximity fuse bursts close to a plane once armed
+      else if (s.flak && s.flown > 120 && !pl.onGround) {
+        const c = pl.root.position, d = _c.copy(p1).sub(p0);
+        const tc = THREE.MathUtils.clamp(_d.copy(c).sub(p0).dot(d) / Math.max(1e-6, d.lengthSq()), 0, 1);
+        const dist = _d.copy(p0).addScaledVector(d, tc).distanceTo(c);
+        if (dist < FLAK_R * (s.flakR || 1) && (!best || tc < best.t)) best = { t: tc, kind: 'flak', plane: pl, dist };
+      }
     }
     // static obstacles
     const ob = this.world.raycastObstacles(p0, p1);
@@ -329,6 +341,14 @@ export class Combat {
       this.sfx.boom(hp.distanceTo(this.listener), best.kind === 'water' ? 0.4 : 0.9);
       return true;
     }
+    if (best.kind === 'flak') {
+      // a black puff by the plane: splinters, less the farther it burst
+      this.fx.explosion(hp, 0.55, false);
+      this.fx.spawn('smoke', hp, null, 0.8);
+      this.sfx.boom(hp.distanceTo(this.listener), 0.5);
+      best.plane.damage(s.dmg * 150 * (1 - best.dist / (FLAK_R * (s.flakR || 1))) + 10, hp);
+      return true;
+    }
     if (best.kind === 'plane') {
       this.fx.explosion(hp, s.light ? 0.5 : 1, false);
       this.sfx.boom(hp.distanceTo(this.listener), 0.7);
@@ -365,6 +385,21 @@ export class Combat {
     if (!this.foot || !this.foot.active || this.god) return;
     const d = p.distanceTo(this.foot.pos);
     if (d < 6) this.onPlayerDamage((1 - d / 6) * 110 * s.dmg, s.owner);
+  }
+
+  // a shell struck the barrel outside the armour: the gun is hurt (bent / holed), nothing inside the tank
+  hitBarrel(tank, hitPoint, dir, s, res) {
+    res.part = 'gun'; res.face = 'barrel'; res.barrel = true;
+    this.fx.explosion(hitPoint, 0.7, false);
+    this.sfx.boom(hitPoint.distanceTo(this.listener), 0.8);
+    if (s.dmg > 0.12 || Math.random() < 0.3) {
+      tank.damage('gun', rand(35, 75) * Math.max(0.35, s.dmg));
+      res.modules.push('gun');
+    }
+    tank.lastHitT = this.now;
+    tank.addMark(hitPoint, dir, 'scrape');
+    this.onEvent(res);
+    return res;
   }
 
   // sample the shell path through the tank and collect touched modules / crew zones
@@ -408,6 +443,7 @@ export class Combat {
       this.onEvent(res);
       return res;
     }
+    if (vol.part === 'gun') return this.hitBarrel(tank, hitPoint, dir, s, res);
     const inv = new THREE.Matrix4().copy(vol.obj.matrixWorld).invert();
     const lp = hitPoint.clone().applyMatrix4(inv);
     const ld = dir.clone().transformDirection(inv);
@@ -454,11 +490,18 @@ export class Combat {
           if (id === 'ammo' && (tank.hp.ammo < 55 || Math.random() < 0.4)) res.fire = 'ammo';
           if (id === 'fuel' && Math.random() < 0.55) res.fire = res.fire || 'fuel';
         }
-        if (Math.random() < 0.35) {         // spall
-          const ids = ['engine', 'transmission', 'turret', 'gun'];
-          const id = ids[Math.floor(Math.random() * ids.length)];
-          tank.damage(id, 15 * dmgMul);
-          if (!res.modules.includes(id)) res.modules.push(id);
+        // spall: a cone of fragments from the hole - only what lies near the path of the shell gets hurt
+        if (Math.random() < 0.5) {
+          const sd = new THREE.Vector3();
+          for (let k = 0; k < 3; k++) {
+            sd.set(dir.x + rand(-0.3, 0.3), dir.y + rand(-0.3, 0.3), dir.z + rand(-0.3, 0.3)).normalize();
+            const sp = this.pathModules(tank, hitPoint, sd, 2.0, false);
+            for (const id of sp.mods) {
+              tank.damage(id, rand(8, 18) * dmgMul);
+              if (!res.modules.includes(id)) res.modules.push(id);
+            }
+            if (sp.crew && !inside.crew) inside.crew = Math.random() < 0.5;
+          }
         }
         if (inside.crew) res.crew = rand(45, 95) * dmgMul;
       } else {
@@ -507,6 +550,7 @@ export class Combat {
 }
 
 export function describeHit(res) {
+  if (res.barrel && !res.destroyed) return res.modules.length ? 'Попадание в ствол: орудие повреждено' : 'Попадание в ствол';
   if (res.wreckHit) return 'Попадание в обломки';
   if (res.destroyed) return 'Танк уничтожен!';
   const parts = [];

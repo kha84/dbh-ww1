@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { World, WATER_LEVEL, segBox } from './world.js';
 import { Tank, MODULE_NAMES, G } from './tanks.js';
-import { HULLS, STARTER_TANK, TANK_TIERS, APC_TIERS, CAR_TIERS, MOTO_TIERS, makePart } from './parts.js';
+import { HULLS, STARTER_TANK, TANK_TIERS, RARE_TANKS, AA_TANKS, APC_TIERS, CAR_TIERS, MOTO_TIERS, makePart } from './parts.js';
 import { DEFS } from './tankdefs/index.js';
 import { Combat, Effects, describeHit } from './combat.js';
 import { EnemyDirector, TankAI } from './ai.js';
@@ -13,7 +13,8 @@ import { Sfx } from './audio.js';
 import { Guns, WEAPONS, makeWeapon } from './weapons.js';
 import { Infantry } from './infantry.js';
 import { ViewModel } from './viewmodel.js';
-import { difficultyAt, soldierKit, pickCarKey, pickMotoKey } from './loot.js';
+import { difficultyAt, soldierKit, pickCarKey, pickMotoKey, pickTankKey, Z_PER_TIER } from './loot.js';
+import { postYear } from './structures/milepost.js';
 import { rng } from './noise.js';
 import { worldOptions, setupDuel, setupRange, duelStatus, clampToBounds, MODE_NAMES } from './modes.js';
 import { showMenu } from './menu.js';
@@ -33,6 +34,9 @@ import { createNetUI } from './game/netui.js';
 import { warmUp } from './game/warmup.js';
 import { createGrass } from './game/grass.js';
 import { createFlight } from './game/flight.js';
+import { createTrainWalk } from './game/trainwalk.js';
+import { AASites } from './aasites.js';
+import { AirRaids } from './airraids.js';
 import { Plane } from './planes.js';
 import { PLANES, PLANE_TIERS } from './planedefs/index.js';
 import { Trains } from './trains.js';
@@ -55,6 +59,7 @@ const SEED = LOAD ? LOAD.seed : dbg.has('seed') ? parseInt(dbg.get('seed'), 10) 
 
 // ================== state ==================
 const state = {
+  onTrain: null,                  // walking about a train: { v, x, z, hd } (game/trainwalk.js)
   mode: 'walk',          // 'walk' | 'drive' | 'fly' | 'train'
   vehicle: null,
   view: 'third',         // in a tank: 'third' person or 'inside' (first person in the crew compartment)
@@ -125,6 +130,19 @@ const trains = new Trains(scene, world, { fx, sfx });
 trains.disabled = MODE !== 'road' || NET === 'guest' || dbg.get('notrains') === '1' || dbg.get('noenemies') === '1';
 trains.spawnRider = (pos, kit) => (dbg.get('noinfantry') === '1' ? null : infantry.spawnRider(pos, kit));
 trains.onEvent = (t, kind, a, b) => trainEvent(t, kind, a, b);
+// real tanks on the flats of the trains (crewless: whoever gets to them drives them; off / on over the ramps)
+trains.onCargo = (t, v, d, r) => {
+  const tk = spawnTank(pickTankKey(r, d), v.root.position.x, v.root.position.z, v.heading, { team: 'neutral', crew: false, fuelFrac: 0.4 + r() * 0.5 });
+  tk.carrier = { v, x: 0, z: 0, dir: r() < 0.6 ? 1 : -1 };
+  tk.carriedStep(0, world);
+};
+trains.onCargoGone = t => {
+  for (const tk of [...tanks]) {
+    if (!tk.carrier || tk.carrier.v.train !== t) continue;
+    if (tk.playerInside || tk.remoteInside || tk.team === 'player') tk.carrier = null;
+    else removeTank(tk);
+  }
+};
 trains.god = combat.god;
 
 // data of a loot item (settlements, wrecks) -> the object the pickup carries
@@ -315,7 +333,7 @@ const spawnEl = $('spawn');
 let spawnFoe = true;
 function renderSpawnMenu() {
   const btn = k => `<button data-k="${k}">${HULLS[k].name}<small>${DEFS[k] && DEFS[k].year || ''}</small></button>`;
-  $('spTanks').innerHTML = TANK_TIERS.map(btn).join('');
+  $('spTanks').innerHTML = [...TANK_TIERS, ...RARE_TANKS, ...AA_TANKS].map(btn).join('');
   $('spApcs').innerHTML = APC_TIERS.map(btn).join('');
   $('spCars').innerHTML = CAR_TIERS.map(btn).join('');
   $('spMotos').innerHTML = MOTO_TIERS.map(btn).join('');
@@ -578,6 +596,7 @@ infantry.onDeath = (s, owner) => {
 
 // trains (trains.js): what the player is told / what follows
 function trainEvent(t, kind, a, b) {
+  if (kind === 'loaded') { if (a === state.vehicle) msg(`${a.def.name} заехал на платформу — поезд повезёт его`, '#9fe07f'); return; }
   const mine = b && (b.player || (b.tank && b.tank === state.vehicle) || (b.plane && b.plane === state.plane));
   if (kind === 'destroyed' || kind === 'tankcar') {
     if (a.loco) msg(`${t.def.name} ${mine ? 'подбит' : 'разбит'} — поезд встал`, mine ? '#9fe07f' : '#e8c96a');
@@ -925,8 +944,15 @@ let prefView = 'third';
 function tryToggleVehicle(asDriver = false) {
   if (state.mode === 'walk') {
     const v = state.nearTank;
+    // on a train: a tank on the flat close by - into it (below), the cab / getting off (trainwalk.js)
+    if (state.onTrain && !(v && tankDist(v, player.position) < 1.2)) { trainWalk.pressE(); return; }
     // the cab of an engine (no tank right beside the player)
     if (!items.hands && (!v || tankDist(v, player.position) > 1.2) && rail.tryEnter()) return;
+    // a car of a train: climb aboard
+    if (!items.hands && !state.onTrain && (!v || tankDist(v, player.position) > 1.2)) {
+      const car = trainWalk.nearCar(player.position);
+      if (car && trainWalk.board(car)) return;
+    }
     // a plane close by (and no tank closer)
     if (state.nearPlane && !items.hands && (!v || tankDist(v, player.position) > 1.2)) {
       if (net && !net.claimPlane(state.nearPlane)) return;
@@ -939,7 +965,7 @@ function tryToggleVehicle(asDriver = false) {
     if (items.hands === 'plate') { stowPlate(v); return; }
     if (items.hands === 'shells') { loadShells(v); return; }
     if (items.hands === 'sandbag') { placeSandbag(v); return; }
-    if (items.hands === 'canister') { msg('Удерживай F у танка — залить топливо в баки'); return; }
+    if (items.hands === 'canister') { stowCan(v); return; }
     if (items.hands) { msg('Руки заняты — брось ношу (G)'); return; }
     let ride = false;
     if (net) {
@@ -1009,6 +1035,7 @@ const timer = new THREE.Timer();
 const HUD_DT = 1 / 15;
 let hudT = 0;
 let lastLand = null;                 // name of the biome the player is in (told when it changes)
+let lastYear = null, lastTier = null; // the year on the road / the newest tank type in service (told when they change)
 let despawnT = 0, repairRenderT = 0, craneRenderT = 0, stashRenderT = 0, engineNoiseT = 0;
 
 function frame(dt) {
@@ -1027,7 +1054,10 @@ function frame(dt) {
   // network play: the enemy turns up around the other player too
   const ra = net && net.connected && net.host ? net.remoteAnchor() : null;
   if (ra) created.push(...director.update(ra, tanks));
-  if (created.length) tanks.push(...created);
+  if (created.length) {
+    tanks.push(...created);
+    for (const t of created) if (t.rare) msg(`Разведка: где-то впереди редкая машина — ${t.def.name}!`, '#ffcf6a');
+  }
   if (state.dead && (state.deadT -= dt) <= 0) netRespawn();
 
   // AI and player control (network play: the other player is a target too; the guest runs no AI)
@@ -1045,10 +1075,25 @@ function frame(dt) {
   trains.listener.copy(camera.position);
   trains.update(dt, { anchors: ra ? [anchor, ra] : [anchor], tanks, soldiers: infantry.soldiers, foot: { pos: player.position, active: walking && !state.dead },
     hurtPlayer: (dmg, text) => { if (!combat.god) { damagePlayer(dmg); msg(text, '#ff9a7a'); } } });
+  // in the air: the players' planes (the enemy's AA fires at them, the raids hunt them)
+  const air = [];
+  if (flying && pl && !pl.wrecked && !pl.onGround) air.push({ pos: pl.root.position, vel: pl.vel, air: true, plane: pl });
+  const rpl = net && net.host ? net.remotePlane : null;
+  if (rpl && !rpl.wrecked && !rpl.onGround) air.push({ pos: rpl.root.position, vel: rpl.vel, air: true, plane: rpl });
   if (!net || net.host) {
-    director.think(dt, state.time, targets, combat);
+    director.think(dt, state.time, targets, combat, air);
+    aaSites.update(dt, ra ? [anchor, ra] : [anchor], air);
+    // the raids go for a player in the air or on the ground (not inside a train / not dead)
+    const prey = [...air];
+    for (const t of targets) if (!t.air) prey.push(t);
+    raids.update(dt, ra ? [anchor, ra] : [anchor], prey);
     infantry.update(dt, { now: state.time, targets, tanks });
-  } else net.puppets(dt);
+  } else {
+    net.puppets(dt);
+    aaSites.passive = true;                    // (the guest sees the guns; the host fires them)
+    aaSites.update(dt, [anchor], []);
+  }
+  if (state.onTrain && (state.mode !== 'walk' || state.para || state.dead)) state.onTrain = null;     // (trainwalk.js)
   if (!walking && !flying && !riding) updateDriveControls();
   if (flying) flight.update(dt);
   if (riding) rail.update(dt);
@@ -1186,7 +1231,7 @@ function frame(dt) {
     if (!net || net.host) infantry.prune(anchor, 700, ra);           // (the guest's soldiers come from the host)
     director.prune(anchor);
     for (const p of [...planes]) {
-      if (p === pl || p.remote || p.remoteUse) continue;
+      if (p === pl || p.remote || p.remoteUse || p.team === 'enemy') continue;     // (air raids: airraids.js removes its own)
       const far = p.used ? 3000 : 1600;
       if (Math.hypot(p.root.position.x - anchor.x, p.root.position.z - anchor.z) > far &&
           (!ra || Math.hypot(p.root.position.x - ra.x, p.root.position.z - ra.z) > far)) flight.removePlane(p);
@@ -1252,11 +1297,20 @@ function frame(dt) {
     const ap = anchor;
     const land = world.biomeAt(ap.x, ap.z).name;
     if (land !== lastLand) { if (lastLand) msg(`Местность: ${land}`, '#cfe3a8'); lastLand = land; }
-    topEl.innerHTML = `Пройдено: <b>${((state.maxZ - state.startZ) / 1000).toFixed(2)} км</b> &nbsp;·&nbsp; Танков: <b>${state.kills}</b>` +
+    // the road runs through the years (loot.js): the verst posts show the year, new tank types come into service
+    const year = postYear(Math.max(0, ap.z));
+    if (lastYear === null || year > lastYear) { if (lastYear !== null) msg(`Верста ${year}`, '#e8e4da'); lastYear = year; }
+    const tier = Math.min(TANK_TIERS.length - 1, Math.floor(Math.max(0, ap.z) / Z_PER_TIER + 1e-6));
+    if (lastTier === null || tier > lastTier) {
+      if (lastTier !== null) msg(`${year}: у противника появился ${HULLS[TANK_TIERS[tier]].name}`, '#ffb38a');
+      lastTier = tier;
+    }
+    topEl.innerHTML = `Верста <b>${year}</b> &nbsp;·&nbsp; Пройдено: <b>${((state.maxZ - state.startZ) / 1000).toFixed(2)} км</b> &nbsp;·&nbsp; Танков: <b>${state.kills}</b>` +
       ` &nbsp;·&nbsp; Пехоты: <b>${state.infKills}</b> &nbsp;·&nbsp; ${land} &nbsp;·&nbsp; ${sky.clock()}`;
   }
   const heading = walking ? state.yaw : flying ? pl.heading : riding && state.train ? state.train.loco.heading : v.heading;
-  minimap.draw(anchor, heading, { items, soldiers: infantry.soldiers, tanks, vehicle: state.vehicle, time: state.time, trains: trains.list, train: state.train });
+  minimap.draw(anchor, heading, { items, soldiers: infantry.soldiers, tanks, vehicle: state.vehicle, time: state.time, trains: trains.list, train: state.train,
+    range: flying ? 1600 : riding ? 600 : undefined, planes, plane: state.plane, aa: flying ? [...aaSites.sites.values()] : null });     // a wider map in a plane (fast) and on a train
   $('mmLabel').textContent = state.duel ? 'ДУЭЛЬ' : nextSettlementLabel(anchor);
 }
 
@@ -1305,7 +1359,7 @@ const { toggleView, enterInside, behindHalf, leaveInside, seatByRole, sitAt, sta
 const { selectWeapon, startReload, lookDir, updateWeapon, updateViewModel, toggleTankWeapon } = createSmallArms(ctx);
 const { currentZone, serviceTank } = createService(ctx);
 const { openRepair, closeRepair, renderRepair, doRepair, openCrane, closeCrane, renderCrane, doCrane } = createMenus(ctx);
-const { placeSandbag, stowPlate, loadShells, sumAmmo, grenText, openStash, closeStash, renderStash, doStash, dropHeld, paintJob, nextSpray, updateHold } = createStash(ctx);
+const { placeSandbag, stowPlate, stowCan, loadShells, sumAmmo, grenText, openStash, closeStash, renderStash, doStash, dropHeld, paintJob, nextSpray, updateHold } = createStash(ctx);
 const flight = createFlight(Object.assign(ctx, {
   scene, planes,
   closeMenus: () => { closeStash(); closeRepair(); closeCrane(); },
@@ -1315,7 +1369,19 @@ const flight = createFlight(Object.assign(ctx, {
   gameOver: text => gameOver(text),
 }));
 const rail = createRail(Object.assign(ctx, { net: () => net }));
-ctx.trainPrompt = () => rail.prompt();
+// the enemy's AA guns (stationary: aasites.js) and its air raids (airraids.js)
+const aaSites = new AASites(world, scene, SEED, infantry);
+aaSites.combat = combat;
+aaSites.guns = guns;
+aaSites.onKnockedOut = site => msg(`Зенитка подавлена: ${site.T.name}`, '#9fe07f');
+const raids = new AirRaids({ world, planes, combat, guns, msg,
+  spawnPlane: (key, x, z, heading, opts) => flight.spawnPlane(key, x, z, heading, opts),
+  removePlane: p => { if (net && net.host && p.netSent) net.send({ k: 'pgone', id: p.id }); flight.removePlane(p); } });
+// walking about the trains (game/trainwalk.js)
+const trainWalk = createTrainWalk(Object.assign(ctx, { trains, enterCab: c => rail.tryEnter(c) }));
+ctx.trainWalk = trainWalk;
+ctx.walkTrain = t => trainWalk.fromCab(t);
+ctx.trainPrompt = () => rail.prompt() || trainWalk.prompt();
 const { topEl, gunMark, fireEl, updateSystemsPanel, updateInventory, updateGauge, updateWeaponPanel, nextSettlementLabel, markers, minimap, updatePrompt } = createPanels(ctx);
 
 // ================== boot ==================
@@ -1469,7 +1535,7 @@ boot();
 renderer.setAnimationLoop(animate);      // (waits for the renderer to initialise)
 
 // handle for debugging / automated tests
-window.game = { renderer, scene, sky, pipeline, grass, state, tanks, planes, flight, world, trains, rail, items, combat, director, workshop, player, camera, keys, spawnTank, fx, frame, MODE, saveGame,
+window.game = { aaSites, raids, renderer, scene, sky, pipeline, grass, state, tanks, planes, flight, world, trains, rail, items, combat, director, workshop, player, camera, keys, spawnTank, fx, frame, MODE, saveGame,
   snapshot: () => snapshot({ state, player, items, tanks, director, world, workshop, infantry, garrisoned, SEED, planes, planesGone, parked }),
   guns, infantry, SEED, selectWeapon, viewModel, startReload, placeSandbag, mgAction, toggleTankWeapon, updateDriveControls,
   openStash, doStash, stowPlate, loadShells,

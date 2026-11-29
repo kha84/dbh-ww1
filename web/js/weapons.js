@@ -261,6 +261,7 @@ export class Guns {
     // planes
     for (const pl of this.planes) {
       if (owner && (owner.plane === pl || ((owner.remote || owner.replay) && pl.remoteUse))) continue;
+      if (pl.team === 'enemy' && owner && owner.team === 'enemy') continue;       // the enemy's own planes (AA, raids)
       const rel = _c.copy(pl.root.position).sub(origin);
       const along = rel.dot(dir);
       if (along < -15 || along > best + 15) continue;
@@ -269,7 +270,7 @@ export class Guns {
       if (tt !== null && tt * maxD < best) { best = tt * maxD; hit = { kind: 'plane', plane: pl }; }
     }
     // infantry: vertical capsules (enemies - soldiers and enemy tanks - don't hit their own men)
-    const friendly = owner && (owner.soldier || (owner.tank && owner.tank.team === 'enemy' && !owner.player));
+    const friendly = owner && (owner.soldier || owner.team === 'enemy' || (owner.tank && owner.tank.team === 'enemy' && !owner.player));
     for (const s of this.soldiers) {
       if (!s.alive || friendly) continue;
       const r = this.capsule(origin, dir, s.pos, s.height, 0.32, best);

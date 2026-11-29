@@ -23,7 +23,8 @@ The game features:
   WW1 steam); the enemy's crew and soldiers ride in them (real infantry, firing from the windows / doors, getting off a
   stopped train); kill the crew - the train stops - take the driver's place and drive it
 - Shell / bomb craters stay in the ground (a pit with a lip, deep enough to take cover in; craters.js)
-- Long summer days (sunrise 4:30, sunset 20:30: 24 min of daylight, 4 min of night by default)
+- Fuel cans can be stowed in a vehicle (`tank.cans`, E with a can; 4 / car 2 / motorcycle 1), taken out in the stowage menu
+- Long summer days (sunrise 4:30, sunset 20:30: 36 min of daylight, ~2.5 min of night by default)
 - Airfields beside the road (k=2 always, then ~11% of the stretches): a grass runway, hangars, tower, windsock, fuel
   dump, 3-4 parked planes of the era; 10 planes 1917-1941 (Sopwith Camel, Fokker Dr.I, SPAD XIII, Fokker D.VII, Po-2,
   I-16, Bf 109 E, Ju 87 B, Spitfire Mk I, Il-2) the player flies (take-off / landing on the gear, guns, cannons,
@@ -41,7 +42,19 @@ The game features:
   the player drives one (E from the front) or rides in the back (E from behind) and fires his own weapon from there
 - Tank types are ordered by the year they appeared (`TANK_TIERS`, same year: weaker first): the road starts with two of
   the weakest tank of all (`STARTER_TANK`, by `tankRating`), further down the road the enemy (and the spare parts at
-  repair stations) follow the historical order
+  repair stations) follow the historical order: the road runs through the years - every `Z_PER_TIER` (600 m) the next
+  tier comes into service, only types already in service are met (the newest the most often); verst posts beside the
+  road show the year as the "kilometre" (structures/milepost.js), the HUD tells the year and the new enemy type
+- Rare machines (`rare`: КВ-6 «Бегемот», Maus, Sturmtiger) are not in the tiers: each has a stretch of road past its year
+  (ai.js `rare`), one of them is always there; self-propelled AA guns (`aa`: Wirbelwind, ЗСУ-23-4) ride with the
+  enemy's columns once they exist (`AA_TANKS`)
+- Enemy AA: stationary guns (aasites.js: roadside batteries, two at every airfield; twin Maxim / 37 mm 61-K / ЗУ-23-2 by
+  the year, a gunner riding the mount) and the AA vehicles fire proximity-fused `flak` shells (combat.js) at the
+  players' planes; air raids (airraids.js): now and then 1-3 enemy planes of the era attack the player (guns, bombs)
+- Early helicopters (Fw 61, Fl 282, Sikorsky R-4: planedefs `heli`, Plane.stepHeli): collective = throttle, the stick
+  tilts the rotor, A/D yaw; parked at some airfields
+- Trains: the player walks about a train (game/trainwalk.js), military trains carry real tanks on flats at the tail
+  (Tank.carrier), the ramps at the open end let down when the train stands - drive off / on
 - Enemy infantry (roadside posts, garrisons, escorts, tank crews bailing out of burning tanks) with small arms and grenades
   and a squad AI: cover (houses, walls, sandbags, berms, wrecks, trees, terrain), peeking / hiding, stances (stand,
   crouch, prone), suppression, bounding by fire teams, flanking, grenades, dodging grenades, falling back, tank hunting
@@ -112,7 +125,10 @@ web/js/modes.js         # game modes: world options per mode, duel / range setup
 web/js/net.js           # network play: WebRTC link (room code via server.py or copy-paste codes), host-authoritative
                         #   world, tank ownership, snapshots / full states / events, puppets and the other player's figure
 web/js/save.js          # saved games: snapshot / restore (restoreBefore runs before the world is generated), localStorage
-web/js/hud.js           # tank markers over the view, minimap (railway lines, trains)
+web/js/hud.js           # tank markers over the view, minimap (railway lines, trains, runways, planes; wider in a plane)
+web/js/aasites.js       # the enemy's stationary AA guns (streamed by distance, gunner = riding soldier, flak)
+web/js/airraids.js      # enemy air raids: spawning by era, the AI pilot (cruise / attack / pull / leave)
+web/js/game/trainwalk.js # walking about a train (state.onTrain), boarding / leaving / to the cab
 web/js/railways.js      # railway lines per rail block (3 settlement stretches, at most one line): plans (cross /
                         #   parallel), formation profile (graded, embankments / cuttings: world.height -> flatten),
                         #   stations, rail bridges, tunnels, segment grid queries (nearest, at), streaming of track
@@ -205,7 +221,11 @@ web/js/noise.js         # perlin/fbm, hash, seeded rng
   (pause menu: resume / save / main menu), F5 quick save (road mode).
   Inside: Q stand up / sit at the nearest station, 1/2/3 commander / gunner / driver.
 - Train: E beside the cab of an engine whose crew is dead - take the driver's place; W/S regulator (below zero backs),
-  SPACE brake, H whistle / horn, V cab / outside view, mouse looks around, E (slow) gets off.
+  SPACE brake, H whistle / horn, V cab / outside view, mouse looks around, E (slow) gets off,
+  Q in the cab - walk back into the train (it runs on as set). On foot: E beside a car - climb aboard, WASD walk
+  through the cars, E at the front of the first car - into the cab, elsewhere E gets off. A tank on a flat: drive it
+  along the flats / down the ramps at the open end when the train stands (and back up them).
+- Helicopter: W/S collective (hovers at ~55 %), mouse = cyclic (forward - nose down, it goes forward), A/D yaw.
 - Any mode: ` (Backquote) opens the spawn menu: any tank / APC / car / motorcycle (or a free plane) in front of the player, an enemy with its crew (TankAI
   'hunt', in a duel it joins the foes) or a free one without crew (`spawnVehicle`; the guest sends 'spawn' to the host). Commander = full control,
   gunner = gun only, driver = driving only; standing up = WASD moves around the compartment.
@@ -219,7 +239,7 @@ URL params: `?notrains=1` (no enemy trains), `?norail=1` (no railways at all), `
 `?biome=KEY` one biome everywhere (mixed | forest | birch | fields | steppe | swamp | hills), `?god=1`
 invulnerable player, `?view=N` chunk radius.
 Graphics: `?backend=webgl`, `?q=low|medium|high` (else the one chosen in the pause menu, else high on WebGPU / medium
-on WebGL 2), `?tod=H` time of day, `?daylen=M` minutes per day at the daytime pace (night 3x faster; 0 = the clock stands), `?nopost=1 ?noao=1 ?nobloom=1
+on WebGL 2), `?tod=H` time of day, `?daylen=M` minutes per day at the daytime pace (night 6x faster; 0 = the clock stands), `?nopost=1 ?noao=1 ?nobloom=1
 ?bloomT=0.1 ?bloomS=0.9 ?nograss=1 ?nowarm=1`.
 `window.game` exposes renderer/scene/sky/pipeline/grass/state/tanks/planes/flight/trains/rail/world/items/combat/guns/infantry; `game.frame(dt)` advances the simulation without
 rendering (handy for headless tests; `game.state.noLock = true` lets small arms fire without pointer lock).
@@ -231,7 +251,7 @@ rendering (handy for headless tests; `game.state.noLock = true` lets small arms 
   when no MRT is bound - use glow.js. `material.clippingPlanes` does not work: clip with THREE.ClippingGroup
   (broken trees). Points are always 1 px on WebGPU (stars are instanced sprites).
 - Time of day: `sky.time.tod` (hours), saved with the game, the host sends it to the guest. SUNRISE / SUNSET in
-  render.js set the day arc (16 h of day), the night runs 3x faster than the day.
+  render.js set the day arc (16 h of day), the night runs NIGHT_PACE (6x) faster than the day.
 - Railways (railways.js): `world.rail` (null in the arenas / `?norail=1`); a line { id (block), kind 'cross' |
   'parallel', n points STEP=5 m apart: x, z, y (formation; rails at y + RAIL_TOP), len, cross { i, s, x, z, y }, station
   { k, side, off, s, name, half }, bridges [{ i0, i1 }], portals, tun / bridge flags per point, grid }. `world.height` =
@@ -348,8 +368,9 @@ rendering (handy for headless tests; `game.state.noLock = true` lets small arms 
 - Tools: `items.charge[tool]` is the gas left in the tool in use; `items.useTool` switches to a spare when it runs dry.
 - Enemy fuel/ammo hit kills the crew (tank stops, can be captured); for the player's tank it starts a fire
   that must be put out with F before the timer runs out, otherwise game over.
-- Difficulty `loot.difficultyAt(z)` = z / 9 km (clamped): tank types come from `TANK_TIERS` around the matching tier, small
-  arms by era (WW1 / WW2 / post-war). Settlement loot, wrecks, soldier kits and repair-station parts all use it.
+- Difficulty `loot.difficultyAt(z)` = z / HARD_Z (`Z_PER_TIER` per tank tier, clamped), `yearOfD(d)` / `yearAt(z)` the
+  year: tank types come from the tiers already in service (`pickTankKey`, newest-weighted, never ahead), APCs / cars /
+  locomotives / planes by year (`pickByYear`), small arms by era weights of the year (WW1 / WW2 / post-war). Settlement loot, wrecks, soldier kits and repair-station parts all use it.
 - Fuel: `tank.fuel` is a getter onto `parts.fuel.fuel` (litres); no fuel part or a destroyed one = no fuel. Engines burn
   `fuelUse` l/s at full throttle (player's tank only). Fuel cans: `items.hands === 'canister'`, `items.handCan.fuel`.
 - Machine guns: `tank.mg` is a weapon object ({ key, mag }) on `tank.mgPivot` (turret `mgPos` from the tank definition, `hull.mgAt`
@@ -361,7 +382,14 @@ rendering (handy for headless tests; `game.state.noLock = true` lets small arms 
   trees, terrain. Player takes 50% bullet damage. Shells and grenades call `onExplosion` -> `Infantry.explosion`.
 - Soldiers are culled beyond 700 m, bodies after ~2 min; dropped loot (`drop:*` pickups) beyond 1.2 km.
 - Tanks lose speed when knocking down a tree / ramming a house (`tank.bump` slows them for a moment), more for light ones.
-- Tank vs tank (`Tank.collideTank`): `pushDrive(n)` = tractive force (kN) towards n (power hp*0.7355*eff / speed, at most
+- Driving physics (parts.js ETA / FROLL / MU / V_LOW / A_MAX / PMAX_K, `Tank.driveAccel`): force = power / speed at most
+  the grip, against rolling and the slope, the rotating masses; the transmission passes at most 1.6x the hull's stock
+  engine power (`pLimit`); `def.mass / peff / froll`.
+- Hit volumes: the gun barrel is its own volume (`part: 'gun'`, Combat.hitBarrel); the external fuel tanks' module box
+  is the real shape of the fitted set (`vis.fuelBox`); spall hits only modules near the shell's path.
+- Caponiers (structures/caponier.js): the dug-in depth and the parapet height fit the tank (`caponierFit`: the gun
+  clears the parapet), shells knock the berms down (`heights()` saved / sent).
+- Tank vs tank (`Tank.collideTank`): footprints are rectangles (`overlapTank`, separating axes), not circles; `pushDrive(n)` = tractive force (kN) towards n (power hp*0.7355*eff / speed, at most
   0.75 * weight * g, x throttle x alignment); resistance = (mu * weight_other + 0.05 * own weight) * g, mu 0.1 along
   free tracks / 0.4 braked (crewed, not driving) / 0.45 across, + the other's own drive against. Stronger: the pair moves
   (speed <= power / resistance, momentum shared at the first contact), the pushed tank is shoved (obstacles / trees /

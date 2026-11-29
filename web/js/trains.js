@@ -19,6 +19,9 @@ import { difficultyAt, soldierKit } from './loot.js';
 import { STEP } from './railways.js';
 
 const BRAKE = 1.1;                  // m/s^2 of full braking
+export const RAMP = 4.4;            // m: the ramps let down at the open end of a flat (tanks drive off / on)
+const RAMP_MAT = new THREE.MeshStandardMaterial({ color: 0x5a4a34, roughness: 0.9 });
+const RAMP_GEO = new THREE.BoxGeometry(0.75, 0.09, RAMP).translate(0, 0, -RAMP / 2);
 const SPAWN_D = 1000;               // the enemy train starts this far along the line from the player
 const DROP_D = 1500, DROP_PLAYER = 3200;
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _p = { x: 0, y: 0, z: 0, hd: 0 }, _q = { x: 0, y: 0, z: 0, hd: 0 };
@@ -80,6 +83,7 @@ export class Train {
     this.military = made.military;
     this.ctl = { throttle: 0, brake: 0 };
     this.player = false;              // the player drives it
+    this.cruise = false;              // the player walked back into the train: it runs on as it was set
     this.dist = 0;
     this.u = uniform(0); this.uNeg = uniform(0);
     this.group = new THREE.Group();
@@ -123,6 +127,21 @@ export class Train {
       return v;
     });
     this.len = off;
+    // the last car, a flat: the ramps at its open end (folded up while the train runs, let down when it stands)
+    const last = this.vehicles[this.vehicles.length - 1];
+    if (last.def.tankDeck) {
+      const hinge = new THREE.Group();
+      hinge.position.set(0, last.def.deck, -last.len / 2);
+      for (const x of [-0.78, 0.78]) {
+        const m = new THREE.Mesh(RAMP_GEO, RAMP_MAT);
+        m.position.x = x;
+        m.castShadow = true;
+        hinge.add(m);
+      }
+      hinge.rotation.x = Math.PI / 2;
+      last.root.add(hinge);
+      last.ramp = { hinge, k: 0, a: 0.3, stopT: 0, down: false };
+    }
     this.loco = this.vehicles[0];
     this.def = this.loco.def;
     this.mass = this.vehicles.reduce((a, v) => a + v.mass, 0);
@@ -190,7 +209,7 @@ export class Train {
       return;
     }
     const c = this.ctl;
-    if (!this.player && !this.puppet) this.think(dt);
+    if (!this.player && !this.puppet && !this.cruise) this.think(dt);       // (cruise: the player left the cab, it runs on)
     const v = this.speed, M = this.mass * 1000;
     const P = this.wrecked ? 0 : this.power * 1000 * (0.35 + 0.65 * this.loco.hp / 100);
     let F = 0;
@@ -241,6 +260,7 @@ export class Train {
     const look = v * v / (2 * BRAKE * 0.8) + 40;
     let blocked = false;
     for (const t of this.sys.tanks) {
+      if (t.carrier) continue;
       const tp = t.root.position;
       const q = R.nearestOn(L, tp.x, tp.z);
       if (!q || q.d > 2.4) continue;
@@ -344,6 +364,10 @@ export class Trains {
     this.spawnRider = null;           // infantry.spawnRider (main.js)
     /** @type {(train: Train, kind: string, a?: any, b?: any) => void} */
     this.onEvent = () => {};
+    /** @type {((t: Train, v: any, d: number, r: () => number) => void) | null} a tank to put on flat v (main.js) */
+    this.onCargo = null;
+    /** @type {((t: Train) => void) | null} the train goes: the tanks still on it go too (main.js) */
+    this.onCargoGone = null;
     this.listener = new THREE.Vector3();
     this.god = false;                 // ?god=1: the player's tank is not smashed
   }
@@ -370,6 +394,8 @@ export class Trains {
     const t = new Train(this, L, made, { s, dir, speed: o.speed || 0, team: o.team || (o.crew ? 'enemy' : 'neutral'), id: o.id, puppet: o.puppet });
     this.list.push(t);
     if (o.crew && this.spawnRider) this.man(t, r, d, o.troops ?? true);
+    // real tanks on the flats (without crews: whoever gets to them can drive them)
+    if (!o.puppet && this.onCargo) for (const v of t.vehicles) if (v.def.tankDeck && v.variant % 3 === 0) this.onCargo(t, v, d, r);
     return t;
   }
   // the crew in the cab, soldiers in the cars
@@ -397,6 +423,7 @@ export class Trains {
     }
   }
   remove(t) {
+    if (this.onCargoGone) this.onCargoGone(t);
     t.dispose();
     for (const r of t.riders) if (r.s.ride) { r.s.ride = null; r.s.gone = true; r.s.dispose(); }
     const i = this.list.indexOf(t);
@@ -466,6 +493,7 @@ export class Trains {
       t.step(dt);
       if (!t.puppet) t.updateRiders(dt);
       this.effects(t, dt);
+      this.updateRamp(t, dt, g.tanks);
       if (Math.abs(t.speed) > 1.2) this.collide(t, g);
     }
     // the barriers of the level crossings
@@ -484,6 +512,41 @@ export class Trains {
       }
     }
   }
+  // the ramps of the open end: let down when the train has stood a moment, folded up before it moves; a tank driving
+  // up them (crewless or the player's - not the enemy's) gets onto the flat (Tank.carrier)
+  updateRamp(t, dt, tanks) {
+    const v = t.vehicles[t.vehicles.length - 1], rp = v.ramp;
+    if (!rp) return;
+    const stopped = Math.abs(t.speed) < 0.15 && !t.wrecked;
+    rp.stopT = stopped ? rp.stopT + dt : 0;
+    const want = rp.stopT > 1.2 ? 1 : 0;
+    rp.k += THREE.MathUtils.clamp(want - rp.k, -dt * 0.7, dt * 0.7);
+    // the angle down to the ground at the foot of the ramp
+    const L = v.len / 2;
+    const top = this.trainLocal(t, v, 0, v.def.deck, -L, _v).y;
+    const foot = this.trainLocal(t, v, 0, 0, -L - RAMP * 0.95, _w);
+    const gy = this.world.heightAt(foot.x, foot.z);
+    rp.a = Math.asin(THREE.MathUtils.clamp((top - gy) / RAMP, 0.05, 0.85));
+    rp.hinge.rotation.x = Math.PI / 2 + (-rp.a - Math.PI / 2) * rp.k;
+    rp.down = rp.k > 0.98;
+    if (!rp.down || !tanks) return;
+    for (const tk of tanks) {
+      if (tk.remote || tk.carrier || tk.wrecked || (tk.crew && !tk.playerInside)) continue;
+      const tp = tk.root.position;
+      if (Math.hypot(tp.x - foot.x, tp.z - foot.z) > RAMP + 4) continue;
+      const lp = _w.copy(tp);
+      v.root.worldToLocal(lp);
+      if (Math.abs(lp.x) > 1.3 || lp.z > -L + 0.5 || lp.z < -L - RAMP - 1) continue;
+      // driving towards the car (forwards or backing up onto it)
+      const rel = Math.atan2(Math.sin(tk.heading - v.heading), Math.cos(tk.heading - v.heading));
+      const dir = Math.abs(rel) < Math.PI / 2 ? 1 : -1;
+      if (tk.speed * dir < 0.2) continue;
+      tk.carrier = { v, x: lp.x, z: Math.max(lp.z, -L - RAMP * Math.cos(rp.a) + 0.4), dir };
+      this.onEvent(t, 'loaded', tk);
+    }
+  }
+  trainLocal(t, v, x, y, z, out) { return t.local(v, x, y, z, out); }
+
   // distance from p to the nearest end / middle of train t
   distTo(t, p) {
     const a = t.vehicles[0].root.position, b = t.vehicles[t.vehicles.length - 1].root.position, m = t.vehicles[t.vehicles.length >> 1].root.position;
@@ -534,7 +597,7 @@ export class Trains {
     };
     const ends = [t.vehicles[0], t.vehicles[t.vehicles.length - 1]];
     for (const tk of g.tanks) {
-      if (tk.remote) continue;
+      if (tk.remote || tk.carrier) continue;
       const tp = tk.root.position;
       if (this.distTo(t, tp) > t.len + 10) continue;
       const r = tk.def.radius * 0.8;
